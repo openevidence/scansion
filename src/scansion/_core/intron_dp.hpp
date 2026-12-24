@@ -569,11 +569,26 @@ inline DecodeResult decode_strand_exact(
         double sc = NEG_INF;
         int id = -1;
         size_t k = 0;
+        size_t k0 = 0;       // starting codon index for per-component best-start marginalization
+        uint32_t diff_k0 = 0u;
+        uint32_t diff_k = 0u;
         uint32_t exon_start = 0;
-        int last_acc = -1; // -1 for start/partial exon; >= 0 for internal/terminal acceptor pos
+        int last_acc = -1;   // -1 for start/partial exon; >= 0 for internal/terminal acceptor pos
+        uint8_t comp = 0;    // coding mixture component index
     };
+    const size_t n_comp = (!im.enabled) ? pref.num_comps() : 1;
     std::vector<ActiveStart> active[3];
     for (int f = 0; f < 3; ++f) active[f].reserve(16);
+    CodingModel::FramePrefixSums::DiffCursor diff_cur[3];
+    if (!im.enabled && n_comp > 1) {
+        for (int f = 0; f < 3; ++f) diff_cur[f].init(pref, f, seq, gc_bin, gcode);
+    }
+    auto span_with_diffs = [&](size_t c, int f, size_t k0, size_t k1, uint32_t d0, uint32_t d1) noexcept -> double {
+        if (k1 <= k0) return 0.0;
+        double s0 = pref.pref[f][k1] - pref.pref[f][k0];
+        if (c == 0) return s0;
+        return s0 + double(static_cast<int32_t>(d1 - d0)) * CodingModel::FramePrefixSums::DIFF_INV_SCALE;
+    };
 
     // Pending phase-2 TA|GT (or TA|GC) bridge saved at EV_STOP(x-2) for EV_DONOR(x)
     struct PendingTADonor {
@@ -627,13 +642,15 @@ inline DecodeResult decode_strand_exact(
         auto& vec = active[f];
         if (vec.empty()) return;
         size_t k_new = end_codon_le(f, target_pos);
+        uint32_t d_new = (!im.enabled && n_comp > 1) ? diff_cur[f].at(k_new) : 0u;
         size_t w = 0;
         for (size_t i = 0; i < vec.size(); ++i) {
             auto& a = vec[i];
             if (k_new > a.k) {
                 if (pref.stops[f][k_new] != pref.stops[f][a.k]) continue;
-                a.sc += pref.pref[f][k_new] - pref.pref[f][a.k];
+                a.sc += span_with_diffs(a.comp, f, a.k, k_new, a.diff_k, d_new);
                 a.k = k_new;
+                a.diff_k = d_new;
             }
             if (w != i) vec[w] = a;
             ++w;
@@ -648,27 +665,69 @@ inline DecodeResult decode_strand_exact(
     // [k, kref) contain a stop cannot survive and never wins.
     auto il_beats = [&](int f, const ActiveStart& cand) -> bool {
         const auto& vec = active[f];
-        if (vec.empty()) return true;
-        const auto& PF = pref.pref[f];
+        const size_t pf_sz = pref.comp_size(f);
         const auto& ST = pref.stops[f];
-        size_t kref = std::max(cand.k, vec[0].k);
-        if (kref >= PF.size()) kref = PF.size() - 1;
-        auto eff = [&](const ActiveStart& a) -> double {
-            size_t ka = std::min(a.k, kref);
-            if (ST[kref] != ST[ka]) return NEG_INF;
-            return a.sc + PF[kref] - PF[ka];
-        };
-        return eff(cand) > eff(vec[0]);
+        for (const auto& ex : vec) {
+            if (ex.comp != cand.comp) continue;
+            if (cand.k == ex.k) return cand.sc > ex.sc;
+            size_t kref = std::min(std::max(cand.k, ex.k), pf_sz - 1);
+            size_t kc = std::min(cand.k, kref), ke = std::min(ex.k, kref);
+            uint32_t dref = (cand.comp > 0) ? diff_cur[f].at(kref) : 0u;
+            double ec = (ST[kref] != ST[kc]) ? NEG_INF : (cand.sc + span_with_diffs(cand.comp, f, kc, kref, cand.diff_k, dref));
+            double ee = (ST[kref] != ST[ke]) ? NEG_INF : (ex.sc + span_with_diffs(ex.comp, f, ke, kref, ex.diff_k, dref));
+            return ec > ee;
+        }
+        return true;
+    };
+
+    // Tempered logsumexp over all n_comp components for each component's best surviving start
+    // (within ln(n_comp) ~ 0.69 nats of full start-and-component marginalization).
+    auto best_marginalized = [&](int f, double& best_sc_out, int& best_id_out) {
+        best_sc_out = NEG_INF;
+        best_id_out = -1;
+        if (im.enabled || n_comp <= 1) {
+            for (const auto& a : active[f]) {
+                if (a.sc > best_sc_out) { best_sc_out = a.sc; best_id_out = a.id; }
+            }
+            return;
+        }
+        // Evaluate tempered logsumexp over all c in [0, n_comp) for each distinct surviving start node
+        const size_t kmax = pref.comp_size(f) - 1;
+        const double T = pref.mix_temp;
+        const double invT = 1.0 / T;
+        for (size_t i = 0; i < active[f].size(); ++i) {
+            const auto& a = active[f][i];
+            bool seen = false;
+            for (size_t j = 0; j < i; ++j) if (active[f][j].id == a.id) { seen = true; break; }
+            if (seen) continue;
+            const size_t ak = std::min(a.k, kmax);
+            const size_t ak0 = std::min(a.k0, kmax);
+            double base_sc = a.sc - pref.comp_log_pi[a.comp] - span_with_diffs(a.comp, f, ak0, ak, a.diff_k0, a.diff_k);
+            double sc_c[4];
+            double mx = NEG_INF;
+            for (size_t c = 0; c < n_comp; ++c) {
+                sc_c[c] = base_sc + pref.comp_log_pi[c] + span_with_diffs(c, f, ak0, ak, a.diff_k0, a.diff_k);
+                if (sc_c[c] > mx) mx = sc_c[c];
+            }
+            double sum_e = 0.0;
+            for (size_t c = 0; c < n_comp; ++c) {
+                double d = (sc_c[c] - mx) * invT;
+                if (d > -30.0) sum_e += std::exp(d);
+            }
+            double marg_sc = mx + T * std::log(std::max(1.0, sum_e));
+            if (marg_sc > best_sc_out) { best_sc_out = marg_sc; best_id_out = a.id; }
+        }
     };
 
     // Exact Bellman-optimal dominance pruning + insertion into active[f] at current coordinate x
     auto insert_active = [&](int f, uint32_t x, const ActiveStart& cand) {
         auto& vec = active[f];
         if (!im.enabled) {
-            // Intronless mode: no internal exon-length prior; single max strictly dominates once mature,
-            // and we keep at most the single best entry per frame (all have length prior 0).
-            if (vec.empty()) { vec.push_back(cand); return; }
-            if (il_beats(f, cand)) vec[0] = cand;
+            // Intronless mode: callers (try_start & operon-overlap) already verified il_beats(f, cand).
+            for (auto& ex : vec) {
+                if (ex.comp == cand.comp) { ex = cand; return; }
+            }
+            vec.push_back(cand);
             return;
         }
         // Compare all entries on a common codon index kref so pending straddling codons are aligned
@@ -745,13 +804,22 @@ inline DecodeResult decode_strand_exact(
 
     if (allow_partial_5p) {
         for (int f = 0; f < 3; ++f) {
-            ActiveStart a;
-            a.sc = ig_sc + im.log_gene_init + im.log_edge_partial;
-            a.k = first_codon_ge(f, f);
-            a.exon_start = uint32_t(f);
-            a.id = add_node(ig_id, uint32_t(f), 5, uint8_t(f), 0.f, ig_sc);
-            a.last_acc = -1;
-            active[f].push_back(a);
+            int pid = add_node(ig_id, uint32_t(f), 5, uint8_t(f), 0.f, ig_sc);
+            size_t k_init = first_codon_ge(f, f);
+            const uint32_t d_init = (!im.enabled && n_comp > 1) ? diff_cur[f].at(k_init) : 0u;
+            for (size_t c = 0; c < n_comp; ++c) {
+                ActiveStart a;
+                a.sc = ig_sc + im.log_gene_init + im.log_edge_partial + pref.comp_log_pi[c];
+                a.k = k_init;
+                a.k0 = k_init;
+                a.diff_k0 = d_init;
+                a.diff_k = d_init;
+                a.exon_start = uint32_t(f);
+                a.id = pid;
+                a.last_acc = -1;
+                a.comp = uint8_t(c);
+                active[f].push_back(a);
+            }
         }
     }
 
@@ -801,26 +869,34 @@ inline DecodeResult decode_strand_exact(
 
             auto try_start = [&](double sc, int sid, double sdp, size_t k) {
                 if (sc <= NEG_INF * 0.5) return;
-                ActiveStart cand;
-                cand.sc = sc;
-                cand.k = k;
-                cand.exon_start = x;
-                cand.last_acc = -1;
-                cand.id = -1;
-                bool worth = active[f].empty();
-                if (!worth) {
-                    if (!im.enabled) {
-                        worth = il_beats(f, cand);
-                    } else {
-                        // Only allocate trace node if cand can beat existing init_mature
-                        double best_im = NEG_INF;
-                        for (const auto& a : active[f]) if (a.last_acc < 0 && a.k == k && a.sc > best_im) best_im = a.sc;
-                        worth = (sc > best_im);
+                int shared_id = -1;
+                const uint32_t dk = (!im.enabled && n_comp > 1) ? diff_cur[f].at(k) : 0u;
+                for (size_t c = 0; c < n_comp; ++c) {
+                    ActiveStart cand;
+                    cand.sc = sc + pref.comp_log_pi[c];
+                    cand.k = k;
+                    cand.k0 = k;
+                    cand.diff_k0 = dk;
+                    cand.diff_k = dk;
+                    cand.exon_start = x;
+                    cand.last_acc = -1;
+                    cand.comp = uint8_t(c);
+                    cand.id = -1;
+                    bool worth = active[f].empty();
+                    if (!worth) {
+                        if (!im.enabled) {
+                            worth = il_beats(f, cand);
+                        } else {
+                            double best_im = NEG_INF;
+                            for (const auto& a : active[f]) if (a.last_acc < 0 && a.k == k && a.sc > best_im) best_im = a.sc;
+                            worth = (cand.sc > best_im);
+                        }
                     }
-                }
-                if (worth) {
-                    cand.id = add_node(sid, x, 1, uint8_t(f), 0.f, sdp);
-                    insert_active(f, x, cand);
+                    if (worth) {
+                        if (shared_id < 0) shared_id = add_node(sid, x, 1, uint8_t(f), 0.f, sdp);
+                        cand.id = shared_id;
+                        insert_active(f, x, cand);
+                    }
                 }
             };
             try_start(new_sc, src_id, src_dp, start_k);
@@ -848,9 +924,7 @@ inline DecodeResult decode_strand_exact(
                 }
                 double best_f_sc = NEG_INF;
                 int best_f_id = -1;
-                for (const auto& a : active[f]) {
-                    if (a.sc > best_f_sc) { best_f_sc = a.sc; best_f_id = a.id; }
-                }
+                best_marginalized(f, best_f_sc, best_f_id);
                 double end_sc = best_f_sc + double(e.bnd_score);
                 int stop_node = add_node(best_f_id, x + 3, 2, uint8_t(f), 0.f, end_sc);
                 if (end_sc > ig_sc) {
@@ -872,15 +946,25 @@ inline DecodeResult decode_strand_exact(
                         advance_cds(rs.frame, stop_end);
                         int delta = int(rs.pos) - int(stop_end);
                         double ov_sc = end_sc + im.log_gene_init + im.operon_bonus(delta) + double(rs.bnd_sc);
-                        ActiveStart ov;
-                        ov.sc = ov_sc;
-                        ov.k = first_codon_ge(rs.frame, stop_end);
-                        ov.exon_start = rs.pos;
-                        ov.id = -1;
-                        ov.last_acc = -1;
-                        if (il_beats(rs.frame, ov)) {
-                            ov.id = add_node(stop_node, rs.pos, 1, uint8_t(rs.frame), 0.f, end_sc);
-                            insert_active(rs.frame, stop_end, ov);
+                        int ov_shared_id = -1;
+                        size_t ov_k = first_codon_ge(rs.frame, stop_end);
+                        const uint32_t ov_dk = (!im.enabled && n_comp > 1) ? diff_cur[rs.frame].at(ov_k) : 0u;
+                        for (size_t c = 0; c < n_comp; ++c) {
+                            ActiveStart ov;
+                            ov.sc = ov_sc + pref.comp_log_pi[c];
+                            ov.k = ov_k;
+                            ov.k0 = ov_k;
+                            ov.diff_k0 = ov_dk;
+                            ov.diff_k = ov_dk;
+                            ov.exon_start = rs.pos;
+                            ov.id = -1;
+                            ov.last_acc = -1;
+                            ov.comp = uint8_t(c);
+                            if (il_beats(rs.frame, ov)) {
+                                if (ov_shared_id < 0) ov_shared_id = add_node(stop_node, rs.pos, 1, uint8_t(rs.frame), 0.f, end_sc);
+                                ov.id = ov_shared_id;
+                                insert_active(rs.frame, stop_end, ov);
+                            }
                         }
                     }
                 }
@@ -1045,9 +1129,7 @@ inline DecodeResult decode_strand_exact(
                 for (int f = 0; f < 3; ++f) {
                     double best_f_sc = NEG_INF;
                     int best_f_id = -1;
-                    for (const auto& a : active[f]) {
-                        if (a.sc > best_f_sc) { best_f_sc = a.sc; best_f_id = a.id; }
-                    }
+                    best_marginalized(f, best_f_sc, best_f_id);
                     if (best_f_sc > NEG_INF * 0.5) {
                         double end_sc = best_f_sc + im.log_edge_partial;
                         if (end_sc > ig_sc) {
@@ -1073,17 +1155,34 @@ inline DecodeResult decode_strand_exact(
 
     auto finish_gene = [&]() {
         if (!cur_g.exons.empty()) {
-            double cod = 0.0;
+            double comp_cod[4] = {NEG_INF, NEG_INF, NEG_INF, NEG_INF};
+            double best_cod = NEG_INF;
             size_t tot_len = 0;
-            size_t cum = 0;
-            for (const auto& [s, e] : cur_g.exons) {
-                tot_len += (e > s) ? (e - s) : 0;
-                int rem = (3 - int(cum % 3)) % 3;
-                int ef = int((s + rem) % 3);
-                cod += pref.query(ef, s, e);
-                cum += (e - s);
+            for (const auto& [s, e] : cur_g.exons) tot_len += (e > s) ? (e - s) : 0;
+            for (size_t c = 0; c < n_comp; ++c) {
+                double cod = pref.comp_log_pi[c];
+                size_t cum = 0;
+                for (const auto& [s, e] : cur_g.exons) {
+                    int rem = (3 - int(cum % 3)) % 3;
+                    int ef = int((s + rem) % 3);
+                    cod += pref.query_comp(c, ef, s, e, seq.data(), L, gc_bin, gcode);
+                    cum += (e - s);
+                }
+                comp_cod[c] = cod;
+                if (cod > best_cod) best_cod = cod;
             }
-            cur_g.coding_nats = cod;
+            if (best_cod > NEG_INF * 0.5) {
+                const double T = pref.mix_temp;
+                const double invT = 1.0 / T;
+                double sum_e = 0.0;
+                for (size_t c = 0; c < n_comp; ++c) {
+                    double d = (comp_cod[c] - best_cod) * invT;
+                    if (d > -30.0) sum_e += std::exp(d);
+                }
+                cur_g.coding_nats = best_cod + T * std::log(std::max(1.0, sum_e));
+            } else {
+                cur_g.coding_nats = 0.0;
+            }
             if (strand_char == '-') {
                 std::vector<std::pair<uint32_t, uint32_t>> fwd;
                 fwd.reserve(cur_g.exons.size());

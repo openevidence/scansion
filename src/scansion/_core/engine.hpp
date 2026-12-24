@@ -2026,7 +2026,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         bool allow_ov,
         bool use_iir,
         bool use_mea = false,
-        bool apply_univ = false
+        bool apply_univ = false,
+        bool use_gene_mix = false
     ) -> std::pair<std::vector<PredictedGene>, double> {
         std::vector<std::vector<PredictedGene>> per_task(tasks.size());
         std::vector<double> per_sc(tasks.size(), 0.0);
@@ -2074,7 +2075,10 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             const std::array<std::vector<float>, 3>* pll_ptr = (!wpll[0].empty()) ? &wpll : nullptr;
 
             const double bbs_u = (apply_univ && ub.active && ub.l_cds > 0.0) ? ub.base_body_scale : 1.0;
-            auto pref = cm.build_prefix_sums(wseq, wgc, bg, wtan, pll_ptr, &wdm, gcode, bbs_u);
+            auto pref = cm.build_prefix_sums(wseq, wgc, bg, wtan, pll_ptr, &wdm, gcode, PrefixOptions{.base_body_scale = bbs_u, .gene_level_mix = use_gene_mix});
+            std::vector<float>().swap(wtan);
+            std::vector<uint8_t>().swap(wdm);
+            for (auto& v : wpll) std::vector<float>().swap(v);
             auto events = extract_sparse_events(wseq, bs, wev, im_use.enabled, bs.allow_alt_starts, use_iir, gcode);
             std::vector<double> int_pref;
             if (apply_univ && ub.active) {
@@ -2415,7 +2419,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     for (int it = 0; it < cfg.max_em_iters; ++it) {
         bool use_iir_now = (it >= 2);
         bool mea_now = (!stratified_em && splicing_on && it == cfg.max_em_iters - 1 && bnd.donor_cal.fitted && bnd.acc_cal.fitted);
-        auto [genes_it, tot_sc] = decode_tasks(em_tasks, cod_model, bnd, im, operon_ov, use_iir_now, mea_now);
+        auto [genes_it, tot_sc] = decode_tasks(em_tasks, cod_model, bnd, im, operon_ov, use_iir_now, mea_now, false, !splicing_on);
         if (mea_now) ran_final_mea = true;
         diag.em_iters_run = it + 1;
 
@@ -2470,7 +2474,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     const auto mbpm = std::vector<float>(n_gc_bins, float(0.5 * (diag.mean_gc * diag.mean_gc + (1.0 - diag.mean_gc) * (1.0 - diag.mean_gc))));
                     auto dtan = compute_tandem_logp(dseq, &dgc.gc_bin, &mbpm);
                     StrandEvidence eev;
-                    auto dpref = cod_model.build_prefix_sums(dseq, dgc, bg, dtan, nullptr, nullptr, gcode);
+                    auto dpref = cod_model.build_prefix_sums(dseq, dgc, bg, dtan, nullptr, nullptr, gcode, PrefixOptions{.base_body_scale = 1.0, .gene_level_mix = !splicing_on});
+                    std::vector<float>().swap(dtan);
                     auto dev = extract_sparse_events(dseq, bnd, eev, im.enabled, bnd.allow_alt_starts, use_iir_now, gcode);
                     auto dr = decode_strand_exact("mdec", is_m ? '-' : '+', dseq, dpref, bnd, im, eev, dev, operon_ov, cfg.allow_partial, cfg.allow_partial, gcode, dgc.gc_bin.data(), &bg.neg_log_p0_ag);
                     for (const auto& dg : dr.genes) per_md[ti].push_back(dg.score_nats);
@@ -2605,9 +2610,10 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         // M-step 1: Update CodingModel (zero full RC -> slices each exon directly!)
         CodingModel next_cod;
         next_cod.reset(n_gc_bins);
-        std::vector<std::array<double, 64>> gene_hists;
-        gene_hists.reserve(train_genes.size());
-        for (const auto& g : train_genes) {
+        std::vector<std::array<double, 64>> gene_hists(train_genes.size());
+        std::vector<int> gene_bins(train_genes.size(), 0);
+        for (size_t gi = 0; gi < train_genes.size(); ++gi) {
+            const auto& g = train_genes[gi];
             auto nit = name_to_idx.find(g.chrom);
             if (nit == name_to_idx.end()) continue;
             size_t ci = nit->second;
@@ -2625,8 +2631,6 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 int rem = (3 - int(cum % 3)) % 3;
                 if (e > s + rem + 3) {
                     auto sl = slice_strand_seq(contigs[ci].seq, is_m, s + rem, e);
-                    auto gb = slice_strand_gc_bin(gc_plus[ci], is_m, s + rem, e);
-                    next_cod.add_coding_segment(sl.data(), gb.data(), 0, sl.size(), 1.0, gcode);
                     for (size_t q = 0; q + 3 <= sl.size(); q += 3) {
                         int c = codon_idx(sl.data(), q);
                         if (c >= 0 && !is_stop_idx(c, gcode)) gh[c] += 1.0;
@@ -2634,41 +2638,63 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 }
                 cum += (e - s);
             }
-            gene_hists.push_back(gh);
+            gene_hists[gi] = gh;
+            if (!g.exons.empty() && !gc_plus[ci].gc_bin.empty()) {
+                uint32_t mid_p = (g.exons.front().first + g.exons.back().second) / 2;
+                gene_bins[gi] = int(gc_plus[ci].gc_bin[std::min<size_t>(mid_p, gc_plus[ci].gc_bin.size() - 1)]);
+            }
         }
-        auto r_alt = next_cod.fit_atypical_component(gene_hists, gcode);
-        if (!r_alt.empty() && r_alt.size() == train_genes.size()) {
-            std::vector<double> alt_dc_cnt(64 * 64, 0.0);
-            for (size_t gi = 0; gi < train_genes.size(); ++gi) {
-                double rw = r_alt[gi];
-                if (rw <= 0.01) continue;
-                const auto& g = train_genes[gi];
-                auto nit = name_to_idx.find(g.chrom);
-                if (nit == name_to_idx.end()) continue;
-                size_t ci = nit->second, L = contigs[ci].seq.size();
-                bool is_m = (g.strand == '-');
-                std::vector<std::pair<uint32_t, uint32_t>> sex;
-                if (!is_m) sex = g.exons;
-                else for (auto rit = g.exons.rbegin(); rit != g.exons.rend(); ++rit)
-                    sex.push_back({uint32_t(L - rit->second), uint32_t(L - rit->first)});
-                size_t cum = 0;
-                int prev_c = -1;
-                for (const auto& [s, e] : sex) {
-                    int rem = (3 - int(cum % 3)) % 3;
-                    if (e > s + rem + 3) {
-                        auto sl = slice_strand_seq(contigs[ci].seq, is_m, s + rem, e);
+        std::vector<double> r_rc;
+        auto r_alt = next_cod.fit_atypical_component(
+            gene_hists, gcode,
+            !splicing_on ? &r_rc : nullptr,
+            !splicing_on ? &gene_bins : nullptr,
+            n_gc_bins
+        );
+        const bool have_alt = (!r_alt.empty() && r_alt.size() == train_genes.size());
+        const bool have_rc = (!splicing_on && r_rc.size() == train_genes.size());
+        std::vector<double> alt_dc_cnt(have_alt ? (64 * 64) : 0, 0.0);
+        for (size_t gi = 0; gi < train_genes.size(); ++gi) {
+            const auto& g = train_genes[gi];
+            auto nit = name_to_idx.find(g.chrom);
+            if (nit == name_to_idx.end()) continue;
+            size_t ci = nit->second, L = contigs[ci].seq.size();
+            bool is_m = (g.strand == '-');
+            std::vector<std::pair<uint32_t, uint32_t>> sex;
+            if (!is_m) sex = g.exons;
+            else for (auto rit = g.exons.rbegin(); rit != g.exons.rend(); ++rit)
+                sex.push_back({uint32_t(L - rit->second), uint32_t(L - rit->first)});
+            double rw_alt = have_alt ? r_alt[gi] : 0.0;
+            double rw_rc = have_rc ? r_rc[gi] : 0.0;
+            // Continuous responsibility split matching alt_att = exp(-s^3) * r_gc (cubic exponent 3):
+            // exclude alt_att * rw_alt from Component 0 so genuine unexplained minority replicons
+            // (alt_att -> 1) separate into Component 1 with rem_pi -> 0, while shadow-drifted or
+            // GC-bin-explained clusters (alt_att -> 0) remain in Component 0 alongside finalize()'s
+            // rem_pi per-codon blend (retaining p_rc shadow absorption).
+            double w_main = (!splicing_on && have_alt)
+                ? std::max(0.0, 1.0 - next_cod.alt_att * rw_alt - rw_rc)
+                : (have_rc ? std::max(0.0, 1.0 - rw_rc) : 1.0);
+            size_t cum = 0;
+            int prev_c = -1;
+            for (const auto& [s, e] : sex) {
+                int rem = (3 - int(cum % 3)) % 3;
+                if (e > s + rem + 3) {
+                    auto sl = slice_strand_seq(contigs[ci].seq, is_m, s + rem, e);
+                    auto gb = slice_strand_gc_bin(gc_plus[ci], is_m, s + rem, e);
+                    if (w_main > 1e-4) next_cod.add_coding_segment(sl.data(), gb.data(), 0, sl.size(), w_main, gcode);
+                    if (have_alt && rw_alt > 0.01) {
                         for (size_t q = 0; q + 3 <= sl.size(); q += 3) {
                             int c = codon_idx(sl.data(), q);
                             if (c < 0 || is_stop_idx(c, gcode)) { prev_c = -1; continue; }
-                            if (prev_c >= 0) alt_dc_cnt[prev_c * 64 + c] += rw;
+                            if (prev_c >= 0) alt_dc_cnt[prev_c * 64 + c] += rw_alt;
                             prev_c = c;
                         }
                     }
-                    cum += (e - s);
                 }
+                cum += (e - s);
             }
-            next_cod.finalize_alt_dicodon(alt_dc_cnt, gcode);
         }
+        if (have_alt) next_cod.finalize_alt_dicodon(alt_dc_cnt, gcode);
         next_cod.finalize(bg, gcode);
         if (next_cod.trained) cod_model = std::move(next_cod);
 
@@ -2751,7 +2777,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
 
     // If EM ran on a stratified subsample (>150 Mb), run ONE final full-genome streaming decode pass now!
     if (ub.active || stratified_em || (splicing_on && !ran_final_mea && bnd.donor_cal.fitted && bnd.acc_cal.fitted)) {
-        auto [full_genes, _fsc] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
+        auto [full_genes, _fsc] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active, !splicing_on);
         cur_genes = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes)));
         (void)_fsc;
     }
@@ -2824,7 +2850,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 auto dtand = compute_tandem_logp(dseq, &dgc.gc_bin, &dbpm);
                 StrandEvidence empty_ev;
                 const double dbbs_u = (ub.active && ub.l_cds > 0.0) ? ub.base_body_scale : 1.0;
-                auto dpref = cod_model.build_prefix_sums(dseq, dgc, bg, dtand, nullptr, nullptr, gcode, dbbs_u);
+                auto dpref = cod_model.build_prefix_sums(dseq, dgc, bg, dtand, nullptr, nullptr, gcode, PrefixOptions{.base_body_scale = dbbs_u, .gene_level_mix = !splicing_on});
+                std::vector<float>().swap(dtand);
                 auto devents = extract_sparse_events(dseq, bnd, empty_ev, im.enabled, bnd.allow_alt_starts, true, gcode);
                 std::vector<double> dint_pref;
                 if (ub.active) {
@@ -2985,7 +3012,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                         std::vector<uint8_t> wrep;
                         const std::vector<uint8_t>* wrp = nullptr;
                         if (rp) { wrep.assign(rp->begin() + wlo, rp->begin() + whi); wrp = &wrep; }
-                        auto wpref = cod_model.build_prefix_sums(wseq, wgc, bg, wtand, nullptr, wrp, gcode);
+                        auto wpref = cod_model.build_prefix_sums(wseq, wgc, bg, wtand, nullptr, wrp, gcode, PrefixOptions{.base_body_scale = 1.0, .gene_level_mix = false});
+                        std::vector<float>().swap(wtand);
                         auto eval_span = [&](size_t gpos, int f, size_t ncod) -> float {
                             if (ncod == 0 || gpos < wlo || gpos + ncod * 3 > whi) return 0.0f;
                             const size_t lp = gpos - wlo;
@@ -3154,7 +3182,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         char cmd_buf[64] = {0};
         if (std::fgets(cmd_buf, sizeof(cmd_buf), stdin) && std::strncmp(cmd_buf, "APPLY", 5) == 0) {
             ub = UniversalBundle::load(cfg.universal_hook_dir);
-            auto [full_genes_u, _fsc_u] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
+            auto [full_genes_u, _fsc_u] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active, !splicing_on);
             (void)_fsc_u;
             auto cur_u = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes_u)));
 
@@ -3183,7 +3211,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                         auto dtand = compute_tandem_logp(dseq, &dgc.gc_bin, &dbpm);
                         StrandEvidence empty_ev;
                         const double dbbs_u = (ub.active && ub.l_cds > 0.0) ? ub.base_body_scale : 1.0;
-                        auto dpref = cod_model.build_prefix_sums(dseq, dgc, bg, dtand, nullptr, nullptr, gcode, dbbs_u);
+                        auto dpref = cod_model.build_prefix_sums(dseq, dgc, bg, dtand, nullptr, nullptr, gcode, PrefixOptions{.base_body_scale = dbbs_u, .gene_level_mix = !splicing_on});
+                        std::vector<float>().swap(dtand);
                         auto devents = extract_sparse_events(dseq, bnd, empty_ev, im.enabled, bnd.allow_alt_starts, true, gcode);
                         const std::string dpfx = "D" + std::to_string(di);
                         const char dst_ch = is_m ? '-' : '+';
