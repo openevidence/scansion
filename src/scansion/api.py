@@ -150,6 +150,7 @@ def annotate(
     allow_partial: bool = True,
     genetic_code: str | int = "auto",
     model: str = "universal",
+    seed: Optional[int] = None,
     _scorer_override=None,
 ) -> AnnotationResult:
     """Annotate eukaryotic or prokaryotic genes from raw genomic FASTA (zero retraining).
@@ -171,12 +172,16 @@ def annotate(
         gff_out.parent.mkdir(parents=True, exist_ok=True)
         diag_path = td_path / "diag.json"
 
-        in_fa = genome_path
-        if str(in_fa).lower().endswith(".gz"):
-            decomp = td_path / "genome_unpacked.fa"
-            with gzip.open(in_fa, "rb") as fin, open(decomp, "wb") as fout:
-                shutil.copyfileobj(fin, fout)
-            in_fa = decomp
+        def _unpack_gz(src_p: Path, prefix: str, default_name: str) -> Path:
+            if str(src_p).lower().endswith(".gz"):
+                inner = src_p.name[:-3] if len(src_p.name) > 3 else default_name
+                decomp = td_path / f"{prefix}_{inner}"
+                with gzip.open(src_p, "rb") as fin, open(decomp, "wb") as fout:
+                    shutil.copyfileobj(fin, fout)
+                return decomp
+            return src_p
+
+        in_fa = _unpack_gz(genome_path, "genome", "genome_unpacked.fa")
         cmd = [
             str(core_bin),
             "-i", str(in_fa),
@@ -186,13 +191,17 @@ def annotate(
             "--gcode", str(genetic_code),
         ]
         if rna is not None:
-            cmd += ["--rna", str(rna)]
+            in_rna = _unpack_gz(Path(rna), "rna", "rna_unpacked.tsv")
+            cmd += ["--rna", str(in_rna)]
         if proteins is not None:
-            cmd += ["--proteins", str(proteins)]
+            in_prot = _unpack_gz(Path(proteins), "prot", "proteins_unpacked.tsv")
+            cmd += ["--proteins", str(in_prot)]
         if threads > 0:
             cmd += ["-t", str(threads)]
         if not allow_partial:
             cmd.append("--no-partial")
+        if seed is not None:
+            cmd += ["--seed", str(int(seed))]
 
         univ_info: Dict[str, object] = {}
         if model == "ab-initio":
@@ -230,6 +239,7 @@ def predict_genes(
     allow_partial: bool = True,
     genetic_code: str | int = "auto",
     model: str = "universal",
+    seed: Optional[int] = None,
 ) -> AnnotationResult:
     """In-memory convenience wrapper accepting `{contig_name: dna_string}`."""
     with tempfile.TemporaryDirectory(prefix="scansion_mem_") as td:
@@ -239,4 +249,4 @@ def predict_genes(
                 fh.write(f">{name}\n")
                 for i in range(0, len(seq), 80):
                     fh.write(seq[i : i + 80] + "\n")
-        return annotate(fa, fdr=fdr, threads=threads, allow_partial=allow_partial, genetic_code=genetic_code, model=model)
+        return annotate(fa, fdr=fdr, threads=threads, allow_partial=allow_partial, genetic_code=genetic_code, model=model, seed=seed)

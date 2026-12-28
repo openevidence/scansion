@@ -112,21 +112,39 @@ struct StrandEvidence {
         }
     }
 
-    // Apply globally fitted two-group empirical-Bayes parameters (base_bf, kappa) ONCE per genome 
-    void apply_global_rna_calibration(size_t L, float base_bf, float kappa) {
+    // Exact two-group Geometric-vs-Geometric log Bayes factor:
+    //   H1 (true expressed junction): Geom(mean M = median library depth)
+    //   H0 (depth-scaled spurious noise): Geom(mean eps * M, where eps combines baseline slippage & noncanonical noise)
+    // Strictly decreasing in library depth M at fixed read count c, strictly increasing in c,
+    // and converging to depth-invariant log(eps) + ((1 - eps) / eps) * (c / M) as M -> inf.
+    static inline float compute_rna_log_bf(float c, float med, float eps) noexcept {
+        if (std::isnan(c) || std::isnan(med) || std::isnan(eps) || !(c > 0.0f) || !(med >= 0.0f)) return 0.0f;
+        if (std::isinf(c)) return (c > 0.0f && std::isfinite(med)) ? 18.0f : 0.0f;
+        if (!std::isfinite(med)) return 0.0f;
+        const double M = std::max(1.0, double(med));
+        const double e = std::clamp(double(eps), 0.005, 0.25);
+        const double llr = (double(c) + 1.0) * std::log((1.0 + e * M) / (1.0 + M)) - double(c) * std::log(e);
+        return std::isfinite(llr) ? float(std::clamp(llr, 0.0, 18.0)) : 0.0f;
+    }
+
+    // Apply globally fitted depth-normalized empirical-Bayes calibration (med, eps) ONCE per genome
+    void apply_global_rna_calibration(size_t L, float med, float eps) {
         if (!rna_juncs.empty()) {
             std::unordered_map<uint64_t, float, PairHash> sum_cnt;
             sum_cnt.reserve(rna_juncs.size() * 2);
             for (const auto& j : rna_juncs) {
+                if (!(j.count > 0.0f)) continue;
                 if (j.acceptor <= j.donor + 10 || j.acceptor + 2 > L) continue;
-                sum_cnt[pack_pair(j.donor, j.acceptor)] += std::max(0.5f, j.count);
+                sum_cnt[pack_pair(j.donor, j.acceptor)] += j.count;
             }
             rna_juncs.clear();
             rna_juncs.reserve(sum_cnt.size());
             for (const auto& [k, cnt] : sum_cnt) {
-                float c = std::max(0.5f, cnt);
-                float bf = std::clamp(base_bf + kappa * std::log1p(c / kappa), 2.5f, 18.0f);
-                rna_juncs.push_back({uint32_t(k >> 32), uint32_t(k & 0xffffffffULL), c, bf});
+                if (!(cnt > 0.0f)) continue;
+                float bf = compute_rna_log_bf(cnt, med, eps);
+                if (bf > 0.0f) {
+                    rna_juncs.push_back({uint32_t(k >> 32), uint32_t(k & 0xffffffffULL), cnt, bf});
+                }
             }
         }
         sort_intervals();
@@ -136,14 +154,13 @@ struct StrandEvidence {
     void calibrate_and_index(size_t L) {
         std::vector<float> cnts;
         cnts.reserve(rna_juncs.size());
-        for (const auto& j : rna_juncs) if (j.count > 0) cnts.push_back(j.count);
+        for (const auto& j : rna_juncs) if (j.count > 0.0f) cnts.push_back(j.count);
         float med = 2.0f;
         if (!cnts.empty()) {
             std::nth_element(cnts.begin(), cnts.begin() + cnts.size() / 2, cnts.end());
             med = std::max(1.0f, cnts[cnts.size() / 2]);
         }
-        float kappa = std::clamp(std::sqrt(med), 1.5f, 6.0f);
-        apply_global_rna_calibration(L, 5.5f, kappa);
+        apply_global_rna_calibration(L, med, 0.005f);
     }
 
     // Rasterize RNA coverage ONLY for tile [win_lo, win_hi) -> O(W) transient RAM (0 B/bp persistent!)

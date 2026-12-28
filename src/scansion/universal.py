@@ -258,6 +258,27 @@ def _fit_2fold_oof_weight(fd: Dict[int, List[List[np.ndarray]]]) -> Tuple[float,
     return 0.0, round(dll, 2)
 
 
+
+def _fit_2fold_oof_site_platt_slope(fd: Dict[int, List[List[np.ndarray]]]) -> float:
+    """Restore the total joint 2D logistic slope (t1 + t2) dropped by convex weight normalization w = t2 / (t1 + t2).
+
+    On calibrated genomes t1 + t2 >= 1.0 (min(1.0, t1 + t2) == 1.0, zero attenuation); under K-fold
+    over-temperatured or noisy out-of-distribution site logits, total slope scales inversely with K.
+    """
+    if not fd[0][0] or not fd[1][0]:
+        return 1.0
+    tots: List[float] = []
+    for tr in (0, 1):
+        x1t = np.concatenate(fd[tr][0]); x2t = np.concatenate(fd[tr][1]); yt = np.concatenate(fd[tr][2])
+        if len(yt) < 10 or float(yt.sum()) < 5.0 or float((1.0 - yt).sum()) < 5.0:
+            return 1.0
+        s1 = float(np.std(x1t)); s2 = float(np.std(x2t))
+        if s1 <= 1e-6 or s2 <= 1e-6:
+            return 1.0
+        _, t1, t2 = _fit_logistic_2d(x1t / s1, x2t / s2, yt)
+        tots.append(float(t1) / s1 + float(t2) / s2)
+    return float(np.mean(tots)) if tots else 1.0
+
 def _fit_2fold_oof_info_share(fd: Dict[int, List[List[np.ndarray]]]) -> float:
     """Dimensionless, collinearity-free 2-fold OOF information share: dll_net / (dll_base + dll_net)."""
     if not fd[0][0] or not fd[1][0]:
@@ -825,6 +846,14 @@ def _score_batch_strands_onnx(
                 bf2[off : off + clen] = np.clip(np.round((lg[3, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
                 if ib0 is not None:
                     ib0[off : off + clen] = np.clip(np.round((lg[4, :clen] - lg[0, :clen]) * q_scale), -127, 127).astype(np.int8)
+            # Ambiguous / hard-masked N bases carry zero sequence information: emit exact 0 on all body & intron tracks.
+            n_mask = arr[off : off + clen] >= 4
+            if np.any(n_mask):
+                for _tr in (bf0, bf1, bf2, ib0):
+                    if _tr is not None:
+                        _sl = _tr[off : off + clen]
+                        _sl[n_mask] = 0
+                        _tr[off : off + clen] = _sl
             sub = arr[off : min(L, off + clen + 2)]
             if len(sub) < 3:
                 continue
@@ -973,14 +1002,6 @@ def run_universal_pipeline(
                 }
             cmeta = json.loads(cmeta_p.read_text(encoding="utf-8"))
             gcode = int(cmeta["gcode"])
-            supported_gc = meta.get("supported_genetic_codes")
-            if supported_gc is not None and gcode not in supported_gc:
-                _finish_hook("ABSTAIN")
-                raise ValueError(
-                    f"{meta['model_id']} supports genetic codes {supported_gc} "
-                    f"; detected genetic code {gcode}. "
-                    f"Re-run with --model ab-initio (or --gcode 1 if mis-detected on non-ciliate DNA)."
-                )
             splice_on = bool(cmeta["splicing_on"])
             has_coding = bool(cmeta["has_global_coding"])
             n_base_genes = int(cmeta["n_genes_final"])
@@ -1000,7 +1021,22 @@ def run_universal_pipeline(
                     "universal_tau_ar1": 0.0,
                     "universal_body_oof_dll": 0.0,
                 }
-
+            supported_gc = meta.get("supported_genetic_codes")
+            if supported_gc is not None and gcode not in supported_gc:
+                _finish_hook("ABSTAIN")
+                _publish_outputs(apply_gff, apply_diag)
+                return {
+                    "model_mode": "universal",
+                    "universal_abstained": True,
+                    "universal_w_donor": 0.0,
+                    "universal_w_acceptor": 0.0,
+                    "universal_w_start": 0.0,
+                    "universal_w_body": 0.0,
+                    "universal_base_body_scale": 1.0,
+                    "universal_l_cds": 0.0,
+                    "universal_tau_ar1": 0.0,
+                    "universal_body_oof_dll": 0.0,
+                }
             # Parse canonical EM genes for 2-fold OOF w_donor/w_acceptor, same-ORF w_start, 2-fold OOF body gate, and EM gene intervals!
             em_da: Dict[Tuple[int, str, str], set] = {}
             em_starts: Dict[Tuple[int, str], List[Tuple[int, int]]] = {}
@@ -1600,8 +1636,14 @@ def run_universal_pipeline(
                 _publish_outputs(apply_gff, apply_diag)
                 return calib_info
 
+            td_p = round(min(1.0, _fit_2fold_oof_site_platt_slope(fd_d)), 6) if (splice_on and w_donor > 0.0) else 1.0
+            ta_p = round(min(1.0, _fit_2fold_oof_site_platt_slope(fd_a)), 6) if (splice_on and w_acceptor > 0.0) else 1.0
+            ts_p = round(min(1.0, _fit_2fold_oof_site_platt_slope(fd_s)), 6) if (w_start > 0.0) else 1.0
+            calib_info["universal_site_temps"] = {"D": td_p, "A": ta_p, "S": ts_p}
             (ud / "params.txt").write_text(
-                f"w_donor={w_donor}\nw_acceptor={w_acceptor}\nw_start={w_start}\nl_cds={l_cds}\nbase_body_scale={base_body_scale}\n"
+                f"w_donor={w_donor}\nw_acceptor={w_acceptor}\nw_start={w_start}\n"
+                f"site_temp_d={td_p}\nsite_temp_a={ta_p}\nsite_temp_s={ts_p}\n"
+                f"l_cds={l_cds}\nbase_body_scale={base_body_scale}\n"
                 f"quant_scale={q_scale}\nfloor_off={floor_off}\ns_int={s_int}\n",
                 encoding="utf-8",
             )

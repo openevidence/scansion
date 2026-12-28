@@ -254,39 +254,109 @@ inline void assign_global_gc_bins(
     int k = 1;
     std::vector<float> edges = {0.0f, 1.01f};
     if (gsamples.size() >= 200) {
-        std::vector<float> samples;
-        samples.reserve(gsamples.size());
-        double wsum = 0.0, gsum = 0.0;
+        // Canonical sort ensures bit-exact IEEE-754 summation invariance under RC and contig reorder.
+        std::sort(gsamples.begin(), gsamples.end(), [](const GCSample& a, const GCSample& b) {
+            if (a.g != b.g) return a.g < b.g;
+            if (a.n != b.n) return a.n < b.n;
+            return a.w < b.w;
+        });
+        constexpr int N_GRID = 200;
+        constexpr int K_MAX = 5;
+        std::array<double, N_GRID> hW{}, hS{}, hQ{}, hVb{};
         for (const auto& s : gsamples) {
-            samples.push_back(s.g);
-            double wf = double(s.n) / double(std::max<uint16_t>(1, s.w));
-            wsum += wf;
-            gsum += wf * double(s.g);
+            const double g = double(s.g);
+            const double wf = double(s.n) / double(std::max<uint16_t>(1, s.w));
+            const int b = std::clamp(int(g * double(N_GRID)), 0, N_GRID - 1);
+            hW[b] += wf;
+            hS[b] += wf * g;
+            hQ[b] += wf * g * g;
+            hVb[b] += wf * g * (1.0 - g) / double(std::max<uint16_t>(1, s.n));
         }
-        std::sort(samples.begin(), samples.end());
-        double mean = gsum / std::max(1.0, wsum);
-        double var_obs = 0.0, var_exc = 0.0;
-        for (const auto& s : gsamples) {
-            double d = double(s.g) - mean;
-            double wf = double(s.n) / double(std::max<uint16_t>(1, s.w));
-            var_obs += wf * d * d;
-            if (s.n < s.w) {
-                double ex = double(s.g) * (1.0 - double(s.g)) * (1.0 / double(s.n) - 1.0 / double(s.w));
-                var_exc += wf * ex;
+        std::vector<int> nz;
+        nz.reserve(N_GRID);
+        for (int b = 0; b < N_GRID; ++b) if (hW[b] > 0.0) nz.push_back(b);
+        const int M = int(nz.size());
+        if (M >= 2) {
+            std::vector<double> pw(M + 1, 0.0), ps(M + 1, 0.0), pq(M + 1, 0.0), pvb(M + 1, 0.0);
+            for (int m = 0; m < M; ++m) {
+                const int b = nz[m];
+                pw[m + 1] = pw[m] + hW[b];
+                ps[m + 1] = ps[m] + hS[b];
+                pq[m + 1] = pq[m] + hQ[b];
+                pvb[m + 1] = pvb[m] + hVb[b];
             }
-        }
-        double sd = std::sqrt(std::max(0.0, (var_obs - var_exc) / std::max(1.0, wsum)));
-        k = std::clamp(int(std::floor(sd / 0.035)) + 1, 1, 5);
-        edges.assign(k + 1, 0.0f);
-        edges[0] = 0.0f; edges[k] = 1.01f;
-        for (int b = 1; b < k; ++b) {
-            size_t idx = (samples.size() * size_t(b)) / size_t(k);
-            edges[b] = samples[std::min(idx, samples.size() - 1)];
+            const double w_tot = pw[M];
+            auto seg_sse = [&](int a, int b) noexcept -> double {
+                const double sw = pw[b + 1] - pw[a];
+                if (sw <= 0.0) return 0.0;
+                const double ss = ps[b + 1] - ps[a];
+                const double sq = pq[b + 1] - pq[a];
+                return std::max(0.0, sq - (ss * ss) / sw);
+            };
+            const int K = std::min(K_MAX, M);
+            std::vector<std::vector<double>> dp(K + 1, std::vector<double>(M, 1e300));
+            std::vector<std::vector<int>> bt(K + 1, std::vector<int>(M, 0));
+            for (int j = 0; j < M; ++j) dp[1][j] = seg_sse(0, j);
+            for (int kk = 2; kk <= K; ++kk) {
+                for (int j = kk - 1; j < M; ++j) {
+                    double best = 1e300;
+                    int best_i = kk - 1;
+                    for (int i = kk - 1; i <= j; ++i) {
+                        const double cand = dp[kk - 1][i - 1] + seg_sse(i, j);
+                        if (cand < best) { best = cand; best_i = i; }
+                    }
+                    dp[kk][j] = best;
+                    bt[kk][j] = best_i;
+                }
+            }
+            // Select smallest k in 1..K whose Ckmeans within-bin excess biological SD <= 0.035
+            // (requiring every cluster >= 16 kb ACGT and >= 15% SSE reduction over k-1).
+            const double v_bin_tot = pvb[M] / std::max(1e-12, w_tot);
+            const double n_kb_tot = double(total_acgt) / 1000.0;
+            int best_k = 1;
+            std::vector<std::pair<int, int>> best_segs = {{0, M - 1}};
+            double prev_sse = dp[1][M - 1];
+            double sd_k = std::sqrt(std::max(0.0, prev_sse / std::max(1e-12, w_tot) - v_bin_tot));
+            if (sd_k > 0.035) {
+                for (int kk = 2; kk <= K; ++kk) {
+                    std::vector<std::pair<int, int>> segs(kk);
+                    int cur = M - 1;
+                    for (int c = kk; c >= 1; --c) {
+                        int st = (c == 1) ? 0 : bt[c][cur];
+                        segs[c - 1] = {st, cur};
+                        cur = st - 1;
+                    }
+                    bool ok_mass = true;
+                    for (const auto& [a, b] : segs) {
+                        const double sw = pw[b + 1] - pw[a];
+                        if ((sw / w_tot) * n_kb_tot < 16.0) { ok_mass = false; break; }
+                    }
+                    if (!ok_mass) break;
+                    const double cur_sse = dp[kk][M - 1];
+                    if (prev_sse > 1e-12 && (prev_sse - cur_sse) < 0.15 * prev_sse) break;
+                    best_k = kk;
+                    best_segs = std::move(segs);
+                    prev_sse = cur_sse;
+                    sd_k = std::sqrt(std::max(0.0, cur_sse / std::max(1e-12, w_tot) - v_bin_tot));
+                    if (sd_k <= 0.042) break;
+                }
+            }
+            k = best_k;
+            edges.assign(k + 1, 0.0f);
+            edges[0] = 0.0f;
+            edges[k] = 1.01f;
+            for (int c = 0; c + 1 < k; ++c) {
+                const float g_lo = (float(nz[best_segs[c].second]) + 0.5f) / float(N_GRID);
+                const float g_hi = (float(nz[best_segs[c + 1].first]) + 0.5f) / float(N_GRID);
+                edges[c + 1] = 0.5f * (g_lo + g_hi);
+            }
         }
     }
 
     // Pass 2: Assign gc_plus[i].gc_bin (1 B/bp) in parallel with O(1) per-thread sliding window!
+#ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1)
+#endif
     for (size_t i = 0; i < nc; ++i) {
         const auto& seq = *seqs[i];
         const size_t L = seq.size();
@@ -409,7 +479,7 @@ inline std::vector<float> compute_tandem_logp(
     std::vector<float> logp(L, -12.0f);
     if (L < 16) return logp;
 
-    constexpr int PMAX = 12;
+    constexpr int PMAX = 24;
     constexpr float ALPHA = 1.0f / 18.0f;
     const bool use_comp = (gc_bin != nullptr && gc_bin->size() == L && bin_p_match != nullptr && !bin_p_match->empty());
     const size_t nb = use_comp ? bin_p_match->size() : 0;
@@ -477,6 +547,9 @@ struct AdaptiveRepeatCounter {
     size_t total_acgt = 0;
     size_t total_gc = 0;
     double mean_gc = 0.5;
+    static constexpr int GC_HIST_BINS = 100;
+    std::array<uint64_t, GC_HIST_BINS> gc_hist_acgt{};
+    std::array<uint64_t, GC_HIST_BINS> gc_hist_gc{};
     std::array<int, 26> thr_by_gc{};
     int ploidy_floor = 6;
     std::vector<uint8_t> sketch; // 3 * 2^27 = 402,653,184 bytes (freed immediately after mask build)
@@ -566,7 +639,9 @@ struct AdaptiveRepeatCounter {
         constexpr size_t BLK = 1000000;
         const size_t n_blk = (L + BLK - 1) / BLK;
         size_t loc_acgt = 0, loc_gc = 0;
+#ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic, 1) reduction(+:loc_acgt, loc_gc) if(L >= 2000000)
+#endif
         for (size_t bi = 0; bi < n_blk; ++bi) {
             const size_t lo = bi * BLK;
             const size_t hi = std::min(L, lo + BLK);
@@ -590,6 +665,30 @@ struct AdaptiveRepeatCounter {
         }
         total_acgt += loc_acgt;
         total_gc += loc_gc;
+        // Accumulate RC-symmetric 2048-bp local-GC histogram (forward + reverse tiling, integer sums -> bit-exact).
+        constexpr size_t GC_WIN = 2048;
+        auto add_win_gc = [&](size_t lo, size_t hi) {
+            uint64_t ac = 0, gc = 0;
+            for (size_t i = lo; i < hi; ++i) {
+                uint8_t b = seq[i];
+                if (b < 4) { ++ac; if (b == 1 || b == 2) ++gc; }
+            }
+            if (ac >= 32) {
+                int h = std::clamp(int((double(gc) / double(ac)) * double(GC_HIST_BINS)), 0, GC_HIST_BINS - 1);
+                gc_hist_acgt[size_t(h)] += ac;
+                gc_hist_gc[size_t(h)] += gc;
+            }
+        };
+        const size_t n_gw = L / GC_WIN;
+        if (n_gw == 0) {
+            add_win_gc(0, L);
+            add_win_gc(0, L);
+        } else {
+            for (size_t w = 0; w < n_gw; ++w) {
+                add_win_gc(w * GC_WIN, (w + 1) * GC_WIN);
+                add_win_gc(L - (w + 1) * GC_WIN, L - w * GC_WIN);
+            }
+        }
     }
 
     // Detect single-copy ploidy peak directly from sampled genomic k-mers (exact 3-hash query_count!)
@@ -640,12 +739,25 @@ struct AdaptiveRepeatCounter {
         }
         ploidy_floor = std::max(6, 2 * mode_c + 4);
 
-        const double p_gc = mean_gc * 0.5;
-        const double p_at = (1.0 - mean_gc) * 0.5;
+        uint64_t hist_tot = 0;
+        for (int h = 0; h < GC_HIST_BINS; ++h) hist_tot += gc_hist_acgt[size_t(h)];
         for (int c_gc = 0; c_gc <= k; ++c_gc) {
-            double p_kmer = std::pow(p_gc, c_gc) * std::pow(p_at, k - c_gc);
-            double mu = 2.0 * double(total_acgt) * p_kmer + cms_min_mean;
-            int thr = int(std::ceil(mu + 6.0 * std::sqrt(std::max(0.01, mu)) + 5.0));
+            double mu_seq = 0.0;
+            if (hist_tot > 0) {
+                const double norm_s = double(total_acgt) / double(hist_tot);
+                for (int h = 0; h < GC_HIST_BINS; ++h) {
+                    if (gc_hist_acgt[size_t(h)] == 0) continue;
+                    const double g_h = std::clamp(double(gc_hist_gc[size_t(h)]) / double(gc_hist_acgt[size_t(h)]), 0.05, 0.95);
+                    const double n_h = double(gc_hist_acgt[size_t(h)]) * norm_s;
+                    const double p_kmer = std::pow(0.5 * g_h, c_gc) * std::pow(0.5 * (1.0 - g_h), k - c_gc);
+                    mu_seq += 2.0 * n_h * p_kmer;
+                }
+            } else {
+                const double p_kmer = std::pow(0.5 * mean_gc, c_gc) * std::pow(0.5 * (1.0 - mean_gc), k - c_gc);
+                mu_seq = 2.0 * double(total_acgt) * p_kmer;
+            }
+            const double mu = mu_seq + cms_min_mean;
+            const int thr = int(std::ceil(mu + 6.0 * std::sqrt(std::max(0.01, mu)) + 5.0));
             thr_by_gc[c_gc] = std::clamp(std::max(ploidy_floor, thr), ploidy_floor, 250);
         }
     }

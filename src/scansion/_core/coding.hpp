@@ -43,9 +43,10 @@ struct BackgroundModel {
     // Competing stationary 3-state non-coding HMM {IG(g), HGC, CGI} (2 anomalous 1st-order components via EM)
     bool cgi_enabled = false;
     std::array<double, 2> cgi_pi{0.0, 0.0};
+    std::vector<std::array<double, 2>> cgi_pi_bin; // per-GC-bin stationary weights [g][k]
     std::array<std::array<double, 4>, 2> p0_cgi{};
     std::array<std::array<std::array<double, 4>, 4>, 2> p1_cgi{};
-    std::vector<std::array<std::array<std::array<float, 4>, 4>, 2>> cgi_llr; // [g][k][a][b] = log(p1_cgi[k][a][b] / p1[g][a][b])
+    std::vector<std::array<std::array<std::array<float, 4>, 4>, 2>> cgi_llr; // [g][k][a][b] = log(p1_cgi[g][k][a][b] / p1[g][a][b])
 
     void update_w5(double nc_frac, const GeneticCode& gcode) {
         if (codon_p0_5_raw.empty()) return;
@@ -127,6 +128,7 @@ struct BackgroundModel {
                  size_t max_windows = 200000) {
         cgi_enabled = false;
         cgi_pi = {0.0, 0.0};
+        cgi_pi_bin.assign(n_bins, {0.0, 0.0});
         cgi_llr.assign(n_bins, {});
         constexpr size_t WIN = 256;
         static_assert(WIN == 256, "fit_cgi aligned popcount fast path assumes WIN == 256");
@@ -185,7 +187,10 @@ struct BackgroundModel {
         } else {
             #ifdef _OPENMP
             const bool do_omp_cnt = (total_k >= 32768 && !omp_in_parallel());
+        (void)do_omp_cnt;
+#ifdef _OPENMP
             #pragma omp parallel for reduction(+:tot_wins) schedule(dynamic, 1) if(do_omp_cnt)
+#endif
             #endif
             for (size_t ci = 0; ci < chunks.size(); ++ci) {
                 const auto ch = chunks[ci];
@@ -205,7 +210,10 @@ struct BackgroundModel {
         std::vector<std::vector<WinStat>> chunk_ws(chunks.size());
         #ifdef _OPENMP
         const bool do_omp_scan = (total_k >= 32768 && !omp_in_parallel());
+        (void)do_omp_scan;
+#ifdef _OPENMP
         #pragma omp parallel for schedule(dynamic, 1) if(do_omp_scan)
+#endif
         #endif
         for (size_t ci = 0; ci < chunks.size(); ++ci) {
             const auto ch = chunks[ci];
@@ -265,117 +273,138 @@ struct BackgroundModel {
             return false;
         });
 
-        // Initialize component 0 (HGC) on top 10% GC, component 1 (CGI) on top 0.5% CpG O/E * GC
-        std::vector<float> k0(NW), k1(NW);
-        for (size_t i = 0; i < NW; ++i) {
-            k0[i] = ws[i].gc_f;
-            k1[i] = ws[i].cpg_oe * ws[i].gc_f;
-        }
-        size_t q90 = (NW * 90) / 100;
-        size_t q995 = std::min(NW - 1, (NW * 995) / 1000);
-        std::nth_element(k0.begin(), k0.begin() + q90, k0.end());
-        std::nth_element(k1.begin(), k1.begin() + q995, k1.end());
-        float t0 = k0[q90], t1 = k1[q995];
-        for (auto& w : ws) {
-            bool is_c1 = (w.cpg_oe * w.gc_f >= t1);
-            bool is_c0 = (!is_c1 && w.gc_f >= t0);
-            w.r[0] = is_c0 ? 0.80f : 0.02f;
-            w.r[1] = is_c1 ? 0.80f : 0.002f;
-        }
-
         std::vector<std::array<double, 16>> lp1_bg(n_bins);
         for (int g = 0; g < n_bins; ++g)
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b)
                     lp1_bg[g][(a << 2) | b] = std::log(std::max(1e-6, p1[g][a][b]));
 
-        double pi[3] = {0.895, 0.10, 0.005};
-        for (int it = 0; it < 10; ++it) {
-            double sc0[2][4] = {{1,1,1,1}, {1,1,1,1}};
-            double sc1[2][16];
-            for (int k = 0; k < 2; ++k) for (int d = 0; d < 16; ++d) sc1[k][d] = 1.0;
-            double sr[2] = {0.0, 0.0};
-            for (const auto& w : ws) {
-                for (int k = 0; k < 2; ++k) {
-                    double rk = w.r[k];
-                    sr[k] += rk;
-                    // 0.5 weight preserves Dirichlet pseudocount ratio under 2-direction tiling
-                    double rkw = 0.5 * rk;
-                    for (int b = 0; b < 4; ++b) sc0[k][b] += rkw * w.bc[b];
-                    for (int d = 0; d < 16; ++d) sc1[k][d] += rkw * w.dc[d];
-                }
-            }
-            pi[1] = std::clamp(sr[0] / double(NW), 1e-4, 0.30);
-            pi[2] = std::clamp(sr[1] / double(NW), 1e-4, 0.15);
-            pi[0] = std::max(0.50, 1.0 - pi[1] - pi[2]);
-            double psum = pi[0] + pi[1] + pi[2];
-            pi[0] /= psum; pi[1] /= psum; pi[2] /= psum;
+        // Fit anomalous non-coding HGC/CGI components independently WITHIN each GC stratum g
+        // (ws is already canonically sorted by w.g), preventing minority high-GC compartments from
+        // being absorbed into global top-10% non-coding states.
+        constexpr size_t MIN_BIN_WINS = 80;
+        double pi_w_sum[2] = {0.0, 0.0};
+        size_t pos_g = 0;
+        for (int g = 0; g < n_bins; ++g) {
+            while (pos_g < NW && ws[pos_g].g < g) ++pos_g;
+            const size_t g_lo = pos_g;
+            while (pos_g < NW && ws[pos_g].g == g) ++pos_g;
+            const size_t g_hi = pos_g;
+            const size_t nw_g = g_hi - g_lo;
+            if (nw_g < MIN_BIN_WINS) continue;
 
-            double lp1_c[2][16];
-            for (int k = 0; k < 2; ++k) {
-                double s0 = sc0[k][0]+sc0[k][1]+sc0[k][2]+sc0[k][3];
-                for (int b = 0; b < 4; ++b) p0_cgi[k][b] = sc0[k][b] / s0;
-                for (int a = 0; a < 4; ++a) {
-                    double sa = sc1[k][a*4]+sc1[k][a*4+1]+sc1[k][a*4+2]+sc1[k][a*4+3];
-                    for (int b = 0; b < 4; ++b) {
-                        p1_cgi[k][a][b] = sc1[k][a*4+b] / sa;
-                        lp1_c[k][a*4+b] = std::log(std::max(1e-6, p1_cgi[k][a][b]));
+            std::vector<float> k0(nw_g), k1(nw_g);
+            for (size_t i = 0; i < nw_g; ++i) {
+                k0[i] = ws[g_lo + i].gc_f;
+                k1[i] = ws[g_lo + i].cpg_oe * ws[g_lo + i].gc_f;
+            }
+            const size_t q90 = (nw_g * 90) / 100;
+            const size_t q995 = std::min(nw_g - 1, (nw_g * 995) / 1000);
+            std::nth_element(k0.begin(), k0.begin() + q90, k0.end());
+            std::nth_element(k1.begin(), k1.begin() + q995, k1.end());
+            const float t0 = k0[q90], t1 = k1[q995];
+            for (size_t i = g_lo; i < g_hi; ++i) {
+                auto& w = ws[i];
+                const bool is_c1 = (w.cpg_oe * w.gc_f >= t1);
+                const bool is_c0 = (!is_c1 && w.gc_f >= t0);
+                w.r[0] = is_c0 ? 0.80f : 0.02f;
+                w.r[1] = is_c1 ? 0.80f : 0.002f;
+            }
+
+            const auto& lb = lp1_bg[g];
+            double pi[3] = {0.895, 0.10, 0.005};
+            double loc_p0[2][4]{};
+            double loc_p1[2][4][4]{};
+            for (int it = 0; it < 10; ++it) {
+                double sc0[2][4] = {{1,1,1,1}, {1,1,1,1}};
+                double sc1[2][16];
+                for (int k = 0; k < 2; ++k) for (int d = 0; d < 16; ++d) sc1[k][d] = 1.0;
+                double sr[2] = {0.0, 0.0};
+                for (size_t i = g_lo; i < g_hi; ++i) {
+                    const auto& w = ws[i];
+                    for (int k = 0; k < 2; ++k) {
+                        const double rk = w.r[k];
+                        sr[k] += rk;
+                        const double rkw = 0.5 * rk;
+                        for (int b = 0; b < 4; ++b) sc0[k][b] += rkw * w.bc[b];
+                        for (int d = 0; d < 16; ++d) sc1[k][d] += rkw * w.dc[d];
                     }
                 }
-            }
-            double lpi[3] = {std::log(pi[0]), std::log(pi[1]), std::log(pi[2])};
-            #ifdef _OPENMP
-            const bool do_omp_em = (NW >= 32768 && !omp_in_parallel());
-            #pragma omp parallel for schedule(static) if(do_omp_em)
-            #endif
-            for (size_t i = 0; i < NW; ++i) {
-                auto& w = ws[i];
-                const auto& lb = lp1_bg[w.g];
-                double lv[3] = {lpi[0], lpi[1], lpi[2]};
+                pi[1] = std::clamp(sr[0] / double(nw_g), 1e-4, 0.30);
+                pi[2] = std::clamp(sr[1] / double(nw_g), 1e-4, 0.15);
+                pi[0] = std::max(0.50, 1.0 - pi[1] - pi[2]);
+                const double psum = pi[0] + pi[1] + pi[2];
+                pi[0] /= psum; pi[1] /= psum; pi[2] /= psum;
+
+                double lp1_c[2][16];
                 for (int k = 0; k < 2; ++k) {
-                    double diff = 0.0;
-                    for (int d = 0; d < 16; ++d) diff += 0.5 * double(w.dc[d]) * (lp1_c[k][d] - lb[d]);
-                    lv[k + 1] += diff;
+                    const double s0 = sc0[k][0] + sc0[k][1] + sc0[k][2] + sc0[k][3];
+                    for (int b = 0; b < 4; ++b) loc_p0[k][b] = sc0[k][b] / s0;
+                    for (int a = 0; a < 4; ++a) {
+                        const double sa = sc1[k][a*4] + sc1[k][a*4+1] + sc1[k][a*4+2] + sc1[k][a*4+3];
+                        for (int b = 0; b < 4; ++b) {
+                            loc_p1[k][a][b] = sc1[k][a*4+b] / sa;
+                            lp1_c[k][a*4+b] = std::log(std::max(1e-6, loc_p1[k][a][b]));
+                        }
+                    }
                 }
-                double mx = std::max({lv[0], lv[1], lv[2]});
-                double e0 = std::exp(std::max(-40.0, lv[0] - mx));
-                double e1 = std::exp(std::max(-40.0, lv[1] - mx));
-                double e2 = std::exp(std::max(-40.0, lv[2] - mx));
-                double Z = e0 + e1 + e2;
-                w.r[0] = float(e1 / Z);
-                w.r[1] = float(e2 / Z);
-            }
-        }
-        // Enable each anomalous component independently if distinct (mean KL >= 0.015 nats/bp)
-        for (int k = 0; k < 2; ++k) {
-            double skl = 0.0, sbp = 0.0;
-            for (const auto& w : ws) {
-                const auto& lb = lp1_bg[w.g];
-                double diff = 0.0, bp = 0.0;
-                for (int d = 0; d < 16; ++d) {
-                    double lp_c = std::log(std::max(1e-6, p1_cgi[k][d >> 2][d & 3]));
-                    diff += 0.5 * double(w.dc[d]) * (lp_c - lb[d]);
-                    bp += 0.5 * double(w.dc[d]);
+                const double lpi[3] = {std::log(pi[0]), std::log(pi[1]), std::log(pi[2])};
+#ifdef _OPENMP
+                const bool do_omp_em = (nw_g >= 32768 && !omp_in_parallel());
+                (void)do_omp_em;
+                #pragma omp parallel for schedule(static) if(do_omp_em)
+#endif
+                for (size_t i = g_lo; i < g_hi; ++i) {
+                    auto& w = ws[i];
+                    double lv[3] = {lpi[0], lpi[1], lpi[2]};
+                    for (int k = 0; k < 2; ++k) {
+                        double diff = 0.0;
+                        for (int d = 0; d < 16; ++d) diff += 0.5 * double(w.dc[d]) * (lp1_c[k][d] - lb[d]);
+                        lv[k + 1] += diff;
+                    }
+                    const double mx = std::max({lv[0], lv[1], lv[2]});
+                    const double e0 = std::exp(std::max(-40.0, lv[0] - mx));
+                    const double e1 = std::exp(std::max(-40.0, lv[1] - mx));
+                    const double e2 = std::exp(std::max(-40.0, lv[2] - mx));
+                    const double Z = e0 + e1 + e2;
+                    w.r[0] = float(e1 / Z);
+                    w.r[1] = float(e2 / Z);
                 }
-                skl += 0.5 * w.r[k] * diff;
-                sbp += 0.5 * w.r[k] * bp;
             }
-            double mkl = (sbp > 100.0) ? (skl / sbp) : 0.0;
-            if (pi[k + 1] >= 0.0005 && mkl >= 0.015) {
-                cgi_pi[k] = pi[k + 1];
-                cgi_enabled = true;
-                for (int g = 0; g < n_bins; ++g)
+
+            for (int k = 0; k < 2; ++k) {
+                double skl = 0.0, sbp = 0.0;
+                for (size_t i = g_lo; i < g_hi; ++i) {
+                    const auto& w = ws[i];
+                    double diff = 0.0, bp = 0.0;
+                    for (int d = 0; d < 16; ++d) {
+                        const double lp_c = std::log(std::max(1e-6, loc_p1[k][d >> 2][d & 3]));
+                        diff += 0.5 * double(w.dc[d]) * (lp_c - lb[d]);
+                        bp += 0.5 * double(w.dc[d]);
+                    }
+                    skl += 0.5 * w.r[k] * diff;
+                    sbp += 0.5 * w.r[k] * bp;
+                }
+                const double mkl = (sbp > 100.0) ? (skl / sbp) : 0.0;
+                if (pi[k + 1] >= 0.0005 && mkl >= 0.015) {
+                    cgi_pi_bin[g][k] = pi[k + 1];
+                    pi_w_sum[k] += double(nw_g) * pi[k + 1];
+                    cgi_enabled = true;
+                    for (int b = 0; b < 4; ++b) p0_cgi[k][b] = loc_p0[k][b];
                     for (int a = 0; a < 4; ++a)
-                        for (int b = 0; b < 4; ++b)
-                            cgi_llr[g][k][a][b] = float(std::log(std::max(1e-6, p1_cgi[k][a][b])) - std::log(std::max(1e-6, p1[g][a][b])));
-            } else {
-                cgi_pi[k] = 0.0;
-                for (int g = 0; g < n_bins; ++g)
+                        for (int b = 0; b < 4; ++b) {
+                            p1_cgi[k][a][b] = loc_p1[k][a][b];
+                            cgi_llr[g][k][a][b] = float(std::log(std::max(1e-6, loc_p1[k][a][b])) - std::log(std::max(1e-6, p1[g][a][b])));
+                        }
+                } else {
+                    cgi_pi_bin[g][k] = 0.0;
                     for (int a = 0; a < 4; ++a)
                         for (int b = 0; b < 4; ++b)
                             cgi_llr[g][k][a][b] = 0.0f;
+                }
             }
         }
+        for (int k = 0; k < 2; ++k) cgi_pi[k] = pi_w_sum[k] / double(NW);
     }
 
     void fit(const std::vector<const std::vector<uint8_t>*>& seqs,
@@ -696,17 +725,86 @@ struct CodingModel {
         return {};
     }
 
+    // Empirical-Bayes Dirichlet-Multinomial marginal-likelihood concentration estimator for a 61-way dicodon table.
+    // Maximizes exact Polya marginal log-likelihood over alpha >= 0.5*n_sense against per-row prior q[c],
+    // automatically shrinking to exact 3-mer marginals (alpha -> inf) when dicodon bias does not beat finite-sample variance.
+    static double fit_eb_dicodon_alpha(const std::vector<double>& dc_cnt, const std::array<double, 64>& prior_c, const GeneticCode& gcode) {
+        int sense[64];
+        int n_s = 0;
+        for (int c = 0; c < 64; ++c) if (!is_stop_idx(c, gcode)) sense[n_s++] = c;
+        if (n_s <= 1) return 1e9;
+        struct RowInf { int pc; double rs; };
+        RowInf rows[64];
+        int n_rows = 0;
+        double ll_inf = 0.0;
+        for (int ri = 0; ri < n_s; ++ri) {
+            const int pc = sense[ri];
+            double rs = 0.0;
+            for (int ci = 0; ci < n_s; ++ci) {
+                const int c = sense[ci];
+                const double n = dc_cnt[pc * 64 + c];
+                if (n > 1e-12) {
+                    rs += n;
+                    ll_inf += n * std::log(std::max(1e-12, prior_c[c]));
+                }
+            }
+            if (rs > 1e-9) rows[n_rows++] = {pc, rs};
+        }
+        if (n_rows == 0) return 1e9;
+        auto dm_ll = [&](double alpha) -> double {
+            double tot = 0.0;
+            const double lg_a = std::lgamma(alpha);
+            for (int ri = 0; ri < n_rows; ++ri) {
+                const int pc = rows[ri].pc;
+                tot += lg_a - std::lgamma(alpha + rows[ri].rs);
+                for (int ci = 0; ci < n_s; ++ci) {
+                    const int c = sense[ci];
+                    const double n = dc_cnt[pc * 64 + c];
+                    if (n > 1e-12) {
+                        const double aq = alpha * std::max(1e-12, prior_c[c]);
+                        tot += std::lgamma(aq + n) - std::lgamma(aq);
+                    }
+                }
+            }
+            return tot;
+        };
+        const double a_min = 0.5 * double(n_s);
+        constexpr int NG = 16;
+        double grid[NG];
+        double best_ll = -1e300;
+        int best_idx = -1;
+        for (int g = 0; g < NG; ++g) {
+            grid[g] = a_min * std::ldexp(1.0, g); // 30.5 .. ~1.0e6
+            const double v = dm_ll(grid[g]);
+            if (v > best_ll) { best_ll = v; best_idx = g; }
+        }
+        if (best_idx < 0 || best_ll <= ll_inf + 1e-6) return 1e9;
+        double lo = std::log(grid[std::max(0, best_idx - 1)]);
+        double hi = std::log(grid[std::min(NG - 1, best_idx + 1)]);
+        constexpr double PHI = 0.6180339887498949;
+        for (int it = 0; it < 16; ++it) {
+            const double m1 = hi - PHI * (hi - lo);
+            const double m2 = lo + PHI * (hi - lo);
+            if (dm_ll(std::exp(m1)) > dm_ll(std::exp(m2))) hi = m2;
+            else lo = m1;
+        }
+        const double opt_a = std::exp(0.5 * (lo + hi));
+        return (dm_ll(opt_a) > ll_inf + 1e-6) ? opt_a : 1e9;
+    }
+
     void finalize_alt_dicodon(const std::vector<double>& alt_dc_cnt, const GeneticCode& gcode) {
         if (alt_pi <= 0.0 || alt_dc_cnt.size() != 64 * 64) { alt_dicodon_p.clear(); return; }
         alt_dicodon_p.assign(64 * 64, 0.0);
-        const double alpha_dc = 0.5 * double(gcode.n_sense);
+        const double alpha_dc = fit_eb_dicodon_alpha(alt_dc_cnt, alt_codon_p, gcode);
         for (int pc = 0; pc < 64; ++pc) {
             if (is_stop_idx(pc, gcode)) continue;
             double rs = 0.0;
             for (int c = 0; c < 64; ++c) if (!is_stop_idx(c, gcode)) rs += alt_dc_cnt[pc * 64 + c];
             for (int c = 0; c < 64; ++c) {
                 if (!is_stop_idx(c, gcode))
-                    alt_dicodon_p[pc * 64 + c] = (alt_dc_cnt[pc * 64 + c] + alpha_dc * alt_codon_p[c]) / (rs + alpha_dc);
+                    alt_dicodon_p[pc * 64 + c] = (alpha_dc >= 1e8)
+                        ? alt_codon_p[c]
+                        : (alt_dc_cnt[pc * 64 + c] + alpha_dc * alt_codon_p[c]) / (rs + alpha_dc);
             }
         }
     }
@@ -757,16 +855,12 @@ struct CodingModel {
 
         // Compute global pooled codon & dicodon distributions across GC bins as hierarchical hyper-prior
         std::array<double, 64> pool_c{};
-        std::vector<double> pool_dc(64 * 64, 0.0);
         double pool_tot = 0.0;
         for (int g = 0; g < n_bins; ++g) {
             for (int c = 0; c < 64; ++c) {
                 if (is_stop_idx(c, gcode)) continue;
                 pool_c[c] += codon_cnt[g][c];
                 pool_tot += codon_cnt[g][c];
-                for (int pc = 0; pc < 64; ++pc) {
-                    if (!is_stop_idx(pc, gcode)) pool_dc[pc * 64 + c] += dicodon_cnt[g][pc * 64 + c];
-                }
             }
         }
         trained = (pool_tot >= 150.0);
@@ -777,25 +871,11 @@ struct CodingModel {
             p_pool_c[c] = is_stop_idx(c, gcode) ? 0.0 : (pool_c[c] + 0.5) / (pool_tot + (0.5 * double(gcode.n_sense)));
         }
 
-        // Global pooled dicodon prob (interpolated toward p_pool_c with KT/Dirichlet concentration = (0.5 * double(gcode.n_sense)))
-        std::vector<double> p_pool_dc(64 * 64, 0.0);
-        for (int pc = 0; pc < 64; ++pc) {
-            if (is_stop_idx(pc, gcode)) continue;
-            double row_sum = 0.0;
-            for (int c = 0; c < 64; ++c) if (!is_stop_idx(c, gcode)) row_sum += pool_dc[pc * 64 + c];
-            const double alpha_dc = 0.5 * double(gcode.n_sense);
-            for (int c = 0; c < 64; ++c) {
-                if (is_stop_idx(c, gcode)) continue;
-                p_pool_dc[pc * 64 + c] = (pool_dc[pc * 64 + c] + alpha_dc * p_pool_c[c]) / (row_sum + alpha_dc);
-            }
-        }
-
         for (int g = 0; g < n_bins; ++g) {
             double g_tot = 0.0;
             for (int c = 0; c < 64; ++c) if (!is_stop_idx(c, gcode)) g_tot += codon_cnt[g][c];
 
             // Level 1: GC-bin codon probability shrunk toward global pooled codon prob
-            // (using universal KT concentration = N_SENSE / 2 = (0.5 * double(gcode.n_sense)))
             std::array<double, 64> p_gc_c{};
             const double alpha_c = 0.5 * double(gcode.n_sense);
             for (int c = 0; c < 64; ++c) {
@@ -805,21 +885,21 @@ struct CodingModel {
                 log_p_cds_marg[g][c] = float(std::log(std::max(1e-12, pm)));
             }
 
-            // Level 2: GC-bin dicodon probability shrunk toward mixture of (p_gc_c, p_pool_dc)
-            // Automatically reduces to 3-mer codon model on small contigs and full 6-mer dicodon on large genomes!
-            const double alpha_bin_dc = 0.5 * double(gcode.n_sense);
+            // Level 2: GC-bin dicodon probability shrunk toward p_gc_c via Empirical-Bayes DM concentration.
+            // Eliminates cross-GC contamination in heteroscedastic assemblies and guarantees >= 3-mer OOF likelihood.
+            const double alpha_bin_dc = fit_eb_dicodon_alpha(dicodon_cnt[g], p_gc_c, gcode);
             for (int pc = 0; pc < 64; ++pc) {
                 if (is_stop_idx(pc, gcode)) continue;
                 double row_sum = 0.0;
                 for (int c = 0; c < 64; ++c) if (!is_stop_idx(c, gcode)) row_sum += dicodon_cnt[g][pc * 64 + c];
-                // Blend prior: 0.5 * p_gc_c + 0.5 * p_pool_dc (shares dicodon signal across GC strata!)
                 for (int c = 0; c < 64; ++c) {
                     if (is_stop_idx(c, gcode)) {
                         log_p_cds[g][pc * 64 + c] = -30.0f;
                         continue;
                     }
-                    double prior = 0.5 * p_gc_c[c] + 0.5 * p_pool_dc[pc * 64 + c];
-                    double p = (dicodon_cnt[g][pc * 64 + c] + alpha_bin_dc * prior) / (row_sum + alpha_bin_dc);
+                    double p = (alpha_bin_dc >= 1e8)
+                        ? p_gc_c[c]
+                        : (dicodon_cnt[g][pc * 64 + c] + alpha_bin_dc * p_gc_c[c]) / (row_sum + alpha_bin_dc);
                     if (alt_pi > 0.0) { double pa = (!alt_dicodon_p.empty()) ? alt_dicodon_p[pc * 64 + c] : alt_codon_p[c]; p = (1.0 - alt_pi) * p + alt_pi * pa; }
                     log_p_cds[g][pc * 64 + c] = float(std::log(std::max(1e-12, p)));
                 }
@@ -902,58 +982,66 @@ struct CodingModel {
             delta_nc.assign(L, 0.0f);
             constexpr double L_CGI = 256.0;
             const double p_exit = 1.0 / L_CGI;
-            double pi1 = std::clamp(bg.cgi_pi[0], 0.0, 0.30);
-            double pi2 = std::clamp(bg.cgi_pi[1], 0.0, 0.15);
-            double pi0 = std::max(0.50, 1.0 - pi1 - pi2);
-            double psum = pi0 + pi1 + pi2;
-            pi0 /= psum; pi1 /= psum; pi2 /= psum;
-            // Reversible star transitions IG <-> HGC and IG <-> CGI preserving exact stationary (pi0, pi1, pi2)
-            double a01 = std::clamp((pi1 / pi0) * p_exit, 0.0, 0.05);
-            double a02 = std::clamp((pi2 / pi0) * p_exit, 0.0, 0.05);
-            double a00 = 1.0 - a01 - a02;
-            double a10 = p_exit, a11 = 1.0 - p_exit;
-            double a20 = p_exit, a22 = 1.0 - p_exit;
+            const double a10 = p_exit, a11 = 1.0 - p_exit;
+            const double a20 = p_exit, a22 = 1.0 - p_exit;
+            const bool has_bin_pi = (int(bg.cgi_pi_bin.size()) >= n_bins);
 
+            std::vector<std::array<double, 3>> bin_pi(n_bins);
+            std::vector<std::array<double, 3>> bin_a0(n_bins);
             std::vector<std::array<std::array<double, 16>, 2>> exp_r(n_bins);
-            for (int g = 0; g < n_bins; ++g)
-                for (int k = 0; k < 2; ++k)
+            for (int g = 0; g < n_bins; ++g) {
+                double p1g = std::clamp(has_bin_pi ? bg.cgi_pi_bin[g][0] : bg.cgi_pi[0], 0.0, 0.30);
+                double p2g = std::clamp(has_bin_pi ? bg.cgi_pi_bin[g][1] : bg.cgi_pi[1], 0.0, 0.15);
+                double p0g = std::max(0.50, 1.0 - p1g - p2g);
+                const double ps = p0g + p1g + p2g;
+                p0g /= ps; p1g /= ps; p2g /= ps;
+                bin_pi[g] = {p0g, p1g, p2g};
+                const double a01 = std::clamp((p1g / p0g) * p_exit, 0.0, 0.05);
+                const double a02 = std::clamp((p2g / p0g) * p_exit, 0.0, 0.05);
+                bin_a0[g] = {1.0 - a01 - a02, a01, a02};
+                for (int k = 0; k < 2; ++k) {
+                    const bool active_k = (k == 0 ? (p1g > 0.0) : (p2g > 0.0));
                     for (int a = 0; a < 4; ++a)
                         for (int b = 0; b < 4; ++b)
-                            exp_r[g][k][(a << 2) | b] = (k == 0 ? (pi1 > 0.0) : (pi2 > 0.0)) ? std::exp(double(bg.cgi_llr[g][k][a][b])) : 1.0;
+                            exp_r[g][k][(a << 2) | b] = active_k ? std::exp(double(bg.cgi_llr[g][k][a][b])) : 1.0;
+                }
+            }
             // Forward pass
-            double q0 = pi0, q1 = pi1, q2 = pi2;
+            const int g_first = std::min<int>(gc.gc_bin[0], n_bins - 1);
+            double q0 = bin_pi[g_first][0], q1 = bin_pi[g_first][1], q2 = bin_pi[g_first][2];
             for (size_t i = 0; i < L; ++i) {
-                double n0 = q0 * a00 + q1 * a10 + q2 * a20;
-                double n1 = q0 * a01 + q1 * a11;
-                double n2 = q0 * a02 + q2 * a22;
+                const int gb_i = std::min<int>(gc.gc_bin[i], n_bins - 1);
+                const double n0 = q0 * bin_a0[gb_i][0] + q1 * a10 + q2 * a20;
+                const double n1 = q0 * bin_a0[gb_i][1] + q1 * a11;
+                const double n2 = q0 * bin_a0[gb_i][2] + q2 * a22;
                 double r1 = 1.0, r2 = 1.0;
                 if (i > 0 && seq[i] < 4 && seq[i - 1] < 4) {
-                    int gb_i = std::min<int>(gc.gc_bin[i], n_bins - 1);
-                    int di = (int(seq[i - 1]) << 2) | int(seq[i]);
+                    const int di = (int(seq[i - 1]) << 2) | int(seq[i]);
                     r1 = exp_r[gb_i][0][di];
                     r2 = exp_r[gb_i][1][di];
                 }
-                double z = n0 + n1 * r1 + n2 * r2;
+                const double z = n0 + n1 * r1 + n2 * r2;
                 delta_nc[i] = 0.5f * float(std::log(std::max(1e-12, z)));
-                double invz = 1.0 / z;
+                const double invz = 1.0 / z;
                 q0 = n0 * invz; q1 = n1 * r1 * invz; q2 = n2 * r2 * invz;
             }
-            // Backward pass (reverse-complement symmetry)
-            q0 = pi0; q1 = pi1; q2 = pi2;
+            // Backward pass (exact reverse-complement symmetry)
+            const int g_last = std::min<int>(gc.gc_bin[L - 1], n_bins - 1);
+            q0 = bin_pi[g_last][0]; q1 = bin_pi[g_last][1]; q2 = bin_pi[g_last][2];
             for (size_t i = L; i-- > 0; ) {
-                double n0 = q0 * a00 + q1 * a10 + q2 * a20;
-                double n1 = q0 * a01 + q1 * a11;
-                double n2 = q0 * a02 + q2 * a22;
+                const int gb_i = std::min<int>(gc.gc_bin[i], n_bins - 1);
+                const double n0 = q0 * bin_a0[gb_i][0] + q1 * a10 + q2 * a20;
+                const double n1 = q0 * bin_a0[gb_i][1] + q1 * a11;
+                const double n2 = q0 * bin_a0[gb_i][2] + q2 * a22;
                 double r1 = 1.0, r2 = 1.0;
                 if (i + 1 < L && seq[i] < 4 && seq[i + 1] < 4) {
-                    int gb_i = std::min<int>(gc.gc_bin[i], n_bins - 1);
-                    int di = (int(3 - seq[i + 1]) << 2) | int(3 - seq[i]);
+                    const int di = (int(3 - seq[i + 1]) << 2) | int(3 - seq[i]);
                     r1 = exp_r[gb_i][0][di];
                     r2 = exp_r[gb_i][1][di];
                 }
-                double z = n0 + n1 * r1 + n2 * r2;
+                const double z = n0 + n1 * r1 + n2 * r2;
                 delta_nc[i] += 0.5f * float(std::log(std::max(1e-12, z)));
-                double invz = 1.0 / z;
+                const double invz = 1.0 / z;
                 q0 = n0 * invz; q1 = n1 * r1 * invz; q2 = n2 * r2 * invz;
             }
         }

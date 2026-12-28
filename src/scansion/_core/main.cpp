@@ -153,22 +153,25 @@ static void load_rna_evidence(const std::string& path, std::vector<ContigInput>&
                 strand = (col3 == "1") ? "+" : "-";
                 int motif = 0, annot = 0;
                 float u_cnt = 0.0f, m_cnt = 0.0f;
-                if (iss >> motif >> annot >> u_cnt >> m_cnt) cnt = std::max(0.5f, u_cnt + 0.5f * m_cnt);
+                if (iss >> motif >> annot >> u_cnt >> m_cnt) cnt = u_cnt + 0.5f * m_cnt;
+                else cnt = 0.0f;
             } else {
-                iss >> cnt;
+                float parsed_cnt = 0.0f;
+                if (iss >> parsed_cnt) cnt = parsed_cnt;
             }
+            if (!(cnt > 0.0f)) continue;
             auto it = idx.find(chrom);
             if (it == idx.end()) continue;
             size_t ci = it->second;
             int64_t L = int64_t(contigs[ci].seq.size());
             if (s1 < 1 || e1 > L || e1 <= s1 + 10) continue;
             if (strand == "+") {
-                contigs[ci].ev_plus.rna_juncs.push_back({uint32_t(s1 - 1), uint32_t(e1 - 2), std::max(0.5f, cnt), 0.0f});
+                contigs[ci].ev_plus.rna_juncs.push_back({uint32_t(s1 - 1), uint32_t(e1 - 2), cnt, 0.0f});
             } else if (strand == "-") {
                 int64_t rc_don = L - e1;
                 int64_t rc_acc = L - s1 - 1;
                 if (rc_don >= 0 && rc_acc >= rc_don + 10 && rc_acc + 2 <= L) {
-                    contigs[ci].ev_minus.rna_juncs.push_back({uint32_t(rc_don), uint32_t(rc_acc), std::max(0.5f, cnt), 0.0f});
+                    contigs[ci].ev_minus.rna_juncs.push_back({uint32_t(rc_don), uint32_t(rc_acc), cnt, 0.0f});
                 }
             }
         }
@@ -294,7 +297,7 @@ static void load_protein_evidence(const std::string& path, std::vector<ContigInp
             int ph = (cols[7] == "1") ? 1 : ((cols[7] == "2") ? 2 : 0);
             float ident = 0.70f;
             if (std::string is = extract_gff3_attr(cols[8], "Identity"); !is.empty()) {
-                try { ident = std::clamp(std::stof(is), 0.20f, 0.99f); } catch (...) {}
+                try { float v = std::stof(is); if (v > 1.0f) v *= 0.01f; ident = std::clamp(v, 0.20f, 0.99f); } catch (...) {}
             }
             std::string pid = extract_gff3_attr(cols[8], "Parent");
             if (size_t c = pid.find(','); c != std::string::npos) pid.resize(c);
@@ -315,6 +318,23 @@ static void load_protein_evidence(const std::string& path, std::vector<ContigInp
                 for (auto rit = cds.rbegin(); rit != cds.rend(); ++rit) {
                     if (rit->e <= L && rit->s < rit->e) {
                         scds.push_back({uint32_t(L - rit->e), uint32_t(L - rit->s), rit->phase, rit->ident});
+                    }
+                }
+            }
+            if (scds.size() >= 2) {
+                bool all_zero = true, any_non3 = false;
+                uint64_t tot_cds = 0;
+                for (const auto& c : scds) {
+                    if (c.phase != 0) all_zero = false;
+                    const uint64_t cl = (c.e > c.s) ? uint64_t(c.e - c.s) : 0;
+                    if ((cl % 3) != 0) any_non3 = true;
+                    tot_cds += cl;
+                }
+                if (all_zero && any_non3 && (tot_cds % 3) == 0) {
+                    uint64_t cum = 0;
+                    for (auto& c : scds) {
+                        c.phase = int((3 - (cum % 3)) % 3);
+                        if (c.e > c.s) cum += uint64_t(c.e - c.s);
                     }
                 }
             }

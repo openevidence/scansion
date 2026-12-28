@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use SCANSION in your research, please cite this software."
 title: "SCANSION: Zero-Retrain Eukaryotic and Prokaryotic Gene Prediction"
 type: software
-version: "1.7.0"
-date-released: "2026-12-23"
+version: "1.7.1"
+date-released: "2026-12-28"
 license: MIT
 authors:
   - family-names: Tarashansky

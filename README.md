@@ -28,7 +28,38 @@ SCANSION (v1.7.0) predicts protein-coding genes from raw genomic FASTA (`.fa`, `
 - **Reverse-complement and contig-order invariance (whole-assembly exact in 1.4.5; residual edit sensitivity):** Whole-assembly reverse-complementation and contig reordering now yield 1.0000 exact-gene agreement (0 differing genes) across all six tested whole genomes (*E. coli*, *S. cerevisiae*, *F. graminearum*, *Z. mays* chr10, *U. maydis*, and *L. major*) as well as active `--rna` and `--proteins` runs via fixed internal contig canonicalization. Because residual inner-step asymmetry remains (uncanonicalized Layer-1 RC agreement: 0.9973 *E. coli*, 0.9762 *S. cerevisiae* vs 0.9935 in 1.4.4, 0.9422 *F. graminearum*, 0.7504 *Z. mays* chr10 vs 0.2903), terminal-base edits that flip a contig's chosen orientation can still move calls (11 genes on *E. coli*, 94 on *S. cerevisiae*; ~5%–6% borderline calls on *F. graminearum* even without flipping). 3-run repeat determinism remains exact (0.0 pp, bit-identical GFF3).
 - **Vertebrate 5-seed gene-structure variability:** Across 5 seeds, chicken chr10 flips 30.0% of complete gene models (vs 30.4% in v1.5.0), while exon F1 stays within 84.9–85.3 (3%–4% exon flips).
 
-### What's New in v1.7.0
+### What's New in v1.7.1 (Robustness, Calibration & Edge-Case Hardening)
+
+SCANSION **v1.7.1** is a targeted statistical and systems hardening release on top of v1.7.0 (same unified FB-MEA decoder and ONNX weights, zero new tuning flags):
+
+- **Mid-intron scaffold N-gap recovery in universal mode:** Explicitly masks non-ACGT bases (`seq >= 4`) across neural body and intron channels and weights neural boundary/body/intron fusion by continuous local ACGT completeness (`min(phi_1024, phi_8192)^2`) with unscaled base restoration, lifting *S. pombe* chr III mid-intron N-gap recall from `0/100 → 50/100` (1.5 kb *de novo*) and `1/100 → 87/100` (3.0 kb + 200x RNA-seq).
+- **Spatial Barber-Candès Stage-3 FDR with continuous Kraft tail bound & strict `--fdr` nesting:** Replaces the global `total_acgt / 10 Mb` decoy floor with local density-stratified Horvitz-Thompson spatial FDR bounded continuously by `2 * total_acgt * exp(-sc)`, with fixed-reference (`0.05`) plan calibration decoupled from user `--fdr`. Recovers uniformly spread sparse chromosomes (`0/65 → 65/65` on 55 Mb at `fdr=0.05`; `0/120 → 120/120` on 15 Mb at `fdr=0.01`; `0 → 685` *ab-initio* / `557` universal genes on real *M. musculus* chr13 at `fdr=0.01`), achieves `0` universal `--fdr` nesting violations on real *G. gallus* N50 and *P. aeruginosa*, and reduces 160-Mb M1 / M2 spike false positives from **4 / 8 → 0 / 0** while keeping `fgram_with_null_spikes` at `12,384` host genes and `0` spike FPs.
+- **Heteroscedastic multi-GC & small-contig statistical invariance:** Replaces global-GC repeat occupancy, unweighted GC binning, coding-contaminated CGI fitting, and global tandem match probability with local-GC histograms, ACGT-weighted 1D Ckmeans GC binning (within-bin excess SD `<= 0.042`), per-bin non-coding CGI fitting, and per-bin `p_match` (`0/300 → 300/300` recall on a 90/10 AT/GC mixture), plus Empirical-Bayes Dirichlet-Multinomial dicodon regularization (`0 → 91` *ab-initio* / `89` universal genes on RefSeq *S. cerevisiae* chr I).
+- **Universal repeat masking, clean calibration negatives, depth-normalized RNA & evidence I/O:** Enforces `dispersed_rep_mask` identically in universal mode (`25/25 → 0/25` multi-copy TE ORFs), excludes both-strand CDS intervals from `base_body_cal.bin` upstream negatives (`89.0% → 0.0%` contamination), uses a depth-normalized Geometric-vs-Geometric RNA Bayes factor dropping `c <= 0` with non-finite guards, enforces double-precision tiled IIR CPU reference parity (`< 1e-9`), transparently unpacks `.gz` `--rna`/`--proteins` inputs and GFF3 percentage `Identity`, symmetrically scales site logits via 2-fold OOF joint temperature, exposes `seed` in `annotate()`/`predict_genes()`, and gracefully abstains on unsupported genetic codes (`GAA_div30`/`GAA_div50` crashes `2 → 0`).
+
+### Paired v1.7.0 vs v1.7.1 Benchmark Summary (8-thread CPU, identical hardware)
+
+| Benchmark / Suite | v1.7.0 Exon / Gene F1 | v1.7.1 Exon / Gene F1 | Delta (pp) | Wall (8t) |
+| --- | ---: | ---: | ---: | ---: |
+| **All 27 real genomes (mean)** | 81.02 / 62.72 | **80.96 / 62.74** | -0.06 / +0.02 | 246.5s → 266.3s |
+| **Intact 9 eukaryotes (mean)** | 79.84 / 58.01 | **79.66 / 58.01** | -0.18 / +0.00 | 325.2s → 346.6s |
+| **Fragmented 3 eukaryotes (mean)** | 73.57 / 40.71 | **73.47 / 40.78** | -0.10 / +0.07 | 543.9s → 577.7s |
+| **Blind Val-5 holdout (mean)** | 79.64 / 46.39 | **79.77 / 46.69** | +0.13 / +0.30 | 202.5s → 219.1s |
+| **Prokaryotes & misc 10 (mean)** | 85.02 / 81.73 | **84.96 / 81.60** | -0.06 / -0.13 | 108.4s → 124.2s |
+| *H. sapiens* chr19 | 75.37 / 45.42 | **75.60 / 46.28** | +0.23 / +0.86 | 368.8s → 372.9s |
+| *G. gallus* chr10 (intact) | 85.56 / 43.71 | **85.66 / 46.49** | +0.10 / +2.78 | 161.2s → 183.4s |
+| *Z. mays* chr10 (intact) | 73.69 / 53.91 | **72.83 / 51.12** | -0.86 / -2.79 | 902.9s → 944.7s |
+| *P. marinus* (blind Val-5) | 78.04 / 29.74 | **79.10 / 30.44** | +1.06 / +0.70 | 264.4s → 280.2s |
+| *P. maniculatus* (blind Val-5) | 87.04 / 44.52 | **87.27 / 46.15** | +0.23 / +1.63 | 289.5s → 310.4s |
+| *G. gallus* chr10 N50=50kb | 81.69 / 26.13 | **80.80 / 26.84** | -0.89 / +0.71 | 183.3s → 197.7s |
+| *Z. mays* chr10 N50=50kb | 72.20 / 48.75 | **72.80 / 48.33** | +0.60 / -0.42 | 985.3s → 1034.5s |
+| *S. acidocaldarius* (archaea) | 82.37 / 82.50 | **82.38 / 82.51** | +0.01 / +0.01 | 28.7s → 42.8s |
+| AMR plasmid p4C141 | 80.43 / 80.71 | **82.11 / 82.39** | +1.68 / +1.68 | 2.9s → 5.3s |
+
+- **Peak whole-tree RSS (27 real genomes):** `4.53 GiB → 4.69 GiB` (`+0.16 GiB`); **Mean 8-thread wall:** `246.5s → 266.3s` (`1.08x`).
+- **Adversarial spikes & nulls:** `160-Mb` M1 / M2 spikes `4 / 8 → 0 / 0` FP; `degraded_real_L1_div15` `0` FP; `GAA_div30`/`GAA_div50` crashes `2 → 0`; structureless `1 / 20 / 160 Mb` uniform nulls `0 / 0 / 0` FP; `append_10mb` vs `prepend_10mb` role-swap `0 / 0` spike FP (`symdiff = 0`). Honest trade-off: relaxing global decoy pseudocounts and replacing fixed dicodon smoothing increases calls on standalone synthetic degraded-tandem / reversed-coding sequences (`2,572 → 4,067` across the 12 non-crashing standalone controls, plus `726` on the 2 previously crashing `GAA_div30`/`GAA_div50` inputs; `dinuc_5mb`, `rmsk_dna/line/satellite/sine` remain `0` FP).
+
+## What's New in v1.7.0
 
 - **16.4-kb-context v2 backbone & automatic CUDA FP16:** Trained on 445 RefSeq genomes (zero genus overlap with benchmarks) with genetic-code conditioning, aged-TE plant negatives, and reversed/tandem negatives. Folded INT8 runs on CPU; CUDA FP16 auto-enables with `onnxruntime-gpu`.
 - **Intron-vs-intergenic scoring channel:** Adds a 7th neural channel distinguishing introns from intergenic sequence, calibrated per genome via 2-fold out-of-fold regression with intron-vs-coding specificity gating and exact forward-backward decoding (0 extra bytes on unspliced genomes).

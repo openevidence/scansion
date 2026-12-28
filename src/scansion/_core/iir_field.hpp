@@ -40,10 +40,10 @@ inline std::vector<float> compute_tiled_iir_at_events(
     std::vector<float> feats(NE * IIR_FEAT_DIM, 0.0f);
     if (L == 0 || NE == 0) return feats;
 
-    std::array<float, IIR_SCALES> alphas{}, one_m{};
+    std::array<double, IIR_SCALES> alphas{}, one_m{};
     for (int s = 0; s < IIR_SCALES; ++s) {
-        alphas[s] = 1.0f - std::exp(-1.0f / IIR_TAUS[s]);
-        one_m[s] = 1.0f - alphas[s];
+        alphas[s] = -std::expm1(-1.0 / double(IIR_TAUS[s]));
+        one_m[s] = 1.0 - alphas[s];
     }
 
     constexpr size_t TILE = 262144;   // 256 kb core tile
@@ -64,9 +64,12 @@ inline std::vector<float> compute_tiled_iir_at_events(
 
     #ifdef _OPENMP
     const bool do_omp = (jobs.size() >= 4 && !omp_in_parallel());
+        (void)do_omp;
     #endif
 
+#ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) if(do_omp)
+#endif
     for (size_t ji = 0; ji < jobs.size(); ++ji) {
         const size_t core_lo = jobs[ji].core_lo;
         const size_t core_hi = jobs[ji].core_hi;
@@ -98,12 +101,13 @@ inline std::vector<float> compute_tiled_iir_at_events(
             const float* up = &u[i * IIR_CH];
             for (int c = 0; c < IIR_CH; ++c) u_sum[c] += double(up[c]);
         }
-        std::array<float, IIR_CH> u_mean{};
-        for (int c = 0; c < IIR_CH; ++c) u_mean[c] = float(u_sum[c] / double(std::max<size_t>(1, W)));
-        std::array<float, IIR_CH> state{};
+        std::array<double, IIR_CH> u_mean{};
+        for (int c = 0; c < IIR_CH; ++c) u_mean[c] = u_sum[c] / double(std::max<size_t>(1, W));
+        std::array<double, IIR_CH> state{};
+        std::vector<double> f_acc(size_t(ev1 - ev0) * IIR_CH, 0.0);
         for (int s = 0; s < IIR_SCALES; ++s) {
-            const float a = alphas[s];
-            const float om = one_m[s];
+            const double a = alphas[s];
+            const double om = one_m[s];
             const int f_off = s * IIR_CH;
 
             // Forward pass: subtract h_s^+[pos]
@@ -111,10 +115,10 @@ inline std::vector<float> compute_tiled_iir_at_events(
             size_t e_ptr = ev0;
             for (size_t i = 0; i < W; ++i) {
                 const float* up = &u[i * IIR_CH];
-                for (int c = 0; c < IIR_CH; ++c) state[c] = om * state[c] + a * up[c];
+                for (int c = 0; c < IIR_CH; ++c) state[c] = om * state[c] + a * double(up[c]);
                 const size_t gi = win_lo + i;
                 while (e_ptr < ev1 && positions[e_ptr] == gi) {
-                    float* dst = &feats[e_ptr * IIR_FEAT_DIM + f_off];
+                    double* dst = &f_acc[size_t(e_ptr - ev0) * IIR_CH];
                     for (int c = 0; c < IIR_CH; ++c) dst[c] = -state[c];
                     ++e_ptr;
                 }
@@ -126,12 +130,13 @@ inline std::vector<float> compute_tiled_iir_at_events(
             while (r_ptr > ev0 && positions[r_ptr - 1] >= win_hi) --r_ptr;
             for (size_t i = W; i-- > 0;) {
                 const float* up = &u[i * IIR_CH];
-                for (int c = 0; c < IIR_CH; ++c) state[c] = om * state[c] + a * up[c];
+                for (int c = 0; c < IIR_CH; ++c) state[c] = om * state[c] + a * double(up[c]);
                 const size_t gi = win_lo + i;
                 while (r_ptr > ev0 && positions[r_ptr - 1] == gi) {
                     --r_ptr;
+                    const double* acc_p = &f_acc[size_t(r_ptr - ev0) * IIR_CH];
                     float* dst = &feats[r_ptr * IIR_FEAT_DIM + f_off];
-                    for (int c = 0; c < IIR_CH; ++c) dst[c] += state[c];
+                    for (int c = 0; c < IIR_CH; ++c) dst[c] = float(acc_p[c] + state[c]);
                 }
             }
         }

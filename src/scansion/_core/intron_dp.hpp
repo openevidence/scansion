@@ -344,7 +344,9 @@ inline std::vector<SparseEvent> extract_sparse_events(
         iir_feats.resize(events.size() * IIR_FEAT_DIM, 0.0f);
     }
 
+#ifdef _OPENMP
     #pragma omp parallel for schedule(static) if(events.size() > 50000)
+#endif
     for (size_t k = 0; k < events.size(); ++k) {
         auto& e = events[k];
         const float* iir_row = need_iir ? &iir_feats[k * IIR_FEAT_DIM] : nullptr;

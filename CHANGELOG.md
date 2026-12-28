@@ -2,6 +2,18 @@
 
 All notable changes to SCANSION are documented in this file. See `README.md` for full benchmark tables.
 
+## v1.7.1 — 2026-12-28
+
+### Fixed
+- **Mid-intron scaffold N-gap invariance (`universal` mode):** Mask `seq >= 4` neural body/intron channels and gate neural boundary/body/intron fusion by local ACGT reliability `min(phi_1024, phi_8192)^2` with unscaled base restoration (`1/100 → 87/100` on *S. pombe* chr III 3 kb N-gap + 200x RNA-seq; `0/100 → 50/100` *de novo* at 1.5 kb).
+- **Spatial Stage-3 target-decoy FDR & strict `--fdr` nesting:** Continuous density-stratified Horvitz-Thompson spatial Barber-Candès FDR bounded by `2 * total_acgt * exp(-sc)` with dimensionless probability sampling (`K <= 2`), fresh post-universal local density, and fixed-reference (`0.05`) plan calibration independent of user `--fdr`. Recovers uniformly spread sparse chromosomes (`0/65 → 65/65` on 55 Mb at `fdr=0.05`; `0/120 → 120/120` on 15 Mb at `fdr=0.01`; `0 → 685` *ab-initio* / `557` universal genes on *M. musculus* chr13 at `fdr=0.01`), eliminates universal `--fdr` nesting violations on *G. gallus* N50 and *P. aeruginosa*, and reduces 160-Mb M1 / M2 spike FPs from `4 / 8 → 0 / 0`.
+- **Heteroscedastic multi-GC & small-contig statistical invariance:** Local-GC histogram repeat thresholds, ACGT-weighted 1D Ckmeans GC binning (within-bin excess SD `<= 0.042`), per-bin non-coding CGI fitting, per-bin tandem `p_match` (`0/300 → 300/300` on 90/10 AT/GC mixture), and Empirical-Bayes Dirichlet-Multinomial dicodon regularization (`0 → 91` *ab-initio* / `89` universal genes on RefSeq *S. cerevisiae* chr I).
+- **Universal dispersed-repeat masking, calibration negative exclusion, RNA depth normalization & evidence I/O:** Enforce `dispersed_rep_mask` in universal decoding (`25/25 → 0/25` multi-copy TE ORFs), exclude both-strand CDS intervals from `base_body_cal.bin` negatives (`89.0% → 0.0%`), use depth-normalized Geometric-vs-Geometric RNA Bayes factors dropping `c <= 0` with non-finite guards, match tiled IIR CPU reference to `< 1e-9` in double precision, unpack `.gz` `--rna`/`--proteins` files and GFF3 percentage `Identity`, symmetrically apply 2-fold OOF joint site temperature scaling, forward `seed` through `predict_genes()` to `annotate()`, guard `#pragma omp` with `#ifdef _OPENMP`, and gracefully abstain on unsupported genetic codes (`GAA_div30`/`GAA_div50` crashes `2 → 0`).
+
+### Verified Benchmark Summary (8-thread CPU, paired vs v1.7.0)
+- **All 27 real genomes mean:** Exon F1 `81.02 → 80.96` (`-0.06 pp`), Gene F1 `62.72 → 62.74` (`+0.02 pp`); Blind Val-5 `79.64/46.39 → 79.77/46.69`; Frag-3 `73.57/40.71 → 73.47/40.78`; Peak tree RSS `4.53 → 4.69 GiB`; Mean 8t wall `246.5s → 266.3s` (`1.08x`).
+- **Verification:** `19/19` pytest files passing (`133 passed, 1 skipped` without CUDA), `+OpenMP` & bare no-OpenMP `-Werror` clean, ASan/UBSan clean (`14/14` invariant tests), 5-class universal null suite clean.
+
 ## v1.7.0 (2026-12-23)
 
 ### Added

@@ -46,30 +46,54 @@ def compute_tiled_iir_cpu_reference(
     seq_encoded: np.ndarray,
     positions: np.ndarray,
     rna_cov: Optional[np.ndarray] = None,
+    tile_size: int = 262144,
+    apron: int = 32768,
 ) -> np.ndarray:
-    """Exact NumPy reference matching C++20 `compute_tiled_iir_at_events`."""
+    """Exact tiled NumPy reference matching C++20 `compute_tiled_iir_at_events` and CUDA."""
     u = _raw_physics_channels_np(seq_encoded, rna_cov)
     L = u.shape[0]
     M = positions.shape[0]
     out = np.zeros((M, IIR_SCALES * IIR_CH), dtype=np.float32)
     if L == 0 or M == 0:
         return out
-    u64 = u.astype(np.float64)
-    u_mean = u64.mean(axis=0)
-    for s, tau in enumerate(IIR_TAUS):
-        alpha = 1.0 - math.exp(-1.0 / tau)
-        om = 1.0 - alpha
-        hf = np.empty_like(u64)
-        hb = np.empty_like(u64)
-        st = u_mean.copy()
-        for i in range(L):
-            st = om * st + alpha * u64[i]
-            hf[i] = st
-        st = u_mean.copy()
-        for i in range(L - 1, -1, -1):
-            st = om * st + alpha * u64[i]
-            hb[i] = st
-        out[:, s * IIR_CH : (s + 1) * IIR_CH] = (hb[positions] - hf[positions]).astype(np.float32)
+    try:
+        from scipy.signal import lfilter as _lfilter  # type: ignore
+    except Exception:
+        _lfilter = None
+    pos_arr = np.asarray(positions, dtype=np.int64)
+    n_tiles = (L + tile_size - 1) // tile_size
+    for t in range(n_tiles):
+        core_lo = t * tile_size
+        core_hi = min(L, core_lo + tile_size)
+        mask = (pos_arr >= core_lo) & (pos_arr < core_hi)
+        if not np.any(mask):
+            continue
+        win_lo = max(0, core_lo - apron)
+        win_hi = min(L, core_hi + apron)
+        u64 = u[win_lo:win_hi].astype(np.float64)
+        W = u64.shape[0]
+        u_mean = u64.mean(axis=0)
+        loc_pos = pos_arr[mask] - win_lo
+        for s, tau in enumerate(IIR_TAUS):
+            alpha = 1.0 - math.exp(-1.0 / tau)
+            om = 1.0 - alpha
+            if _lfilter is not None:
+                zi = np.expand_dims(om * u_mean, 0)
+                hf, _ = _lfilter([alpha], [1.0, -om], u64, axis=0, zi=zi)
+                hb_rev, _ = _lfilter([alpha], [1.0, -om], u64[::-1], axis=0, zi=zi)
+                hb = hb_rev[::-1]
+            else:
+                hf = np.empty_like(u64)
+                hb = np.empty_like(u64)
+                st = u_mean.copy()
+                for i in range(W):
+                    st = om * st + alpha * u64[i]
+                    hf[i] = st
+                st = u_mean.copy()
+                for i in range(W - 1, -1, -1):
+                    st = om * st + alpha * u64[i]
+                    hb[i] = st
+            out[mask, s * IIR_CH : (s + 1) * IIR_CH] = (hb[loc_pos] - hf[loc_pos]).astype(np.float32)
     return out
 
 
@@ -87,7 +111,7 @@ def compute_tiled_iir_cuda(
     import torch  # type: ignore
 
     if not torch.cuda.is_available():
-        return compute_tiled_iir_cpu_reference(seq_encoded, positions, rna_cov)
+        return compute_tiled_iir_cpu_reference(seq_encoded, positions, rna_cov, tile_size=tile_size, apron=apron)
 
     u_np = _raw_physics_channels_np(seq_encoded, rna_cov)
     L = u_np.shape[0]
