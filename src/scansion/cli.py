@@ -26,19 +26,42 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--faa", type=Path, default=None, help="Optional translated protein FASTA (.faa).")
     p.add_argument("--rna", type=Path, default=None, help="Optional RNA-seq GTF/GFF3 (e.g. WEFT) or junction TSV.")
     p.add_argument("--proteins", type=Path, default=None, help="Optional protein hits (PARALLAX BLAST6 TSV or spliced GFF3).")
-    p.add_argument("--fdr", type=float, default=0.05, help="Shuffled-decoy cutoff in ab-initio mode (default: 0.05); in default universal mode selects base pseudo-labels while the fixed 2.5-nat floor is typically operative when decoys are rejected.")
+    p.add_argument("--pbx", default=None, help="Optional local .pbx file or HTTP(S) URL to attach single-cell expression attributes post-hoc.")
+    p.add_argument("--fdr", type=float, default=0.05, help="Target-decoy spatial FDR cutoff applied strictly to final calls (default: 0.05; universal plan calibration uses fixed reference 0.05 so G(q1) <= G(q2) nests cleanly).")
     p.add_argument("-t", "--threads", type=int, default=0, help="OpenMP threads (default: all available cores).")
     p.add_argument("--gcode", default="auto", help="Genetic code table: auto (default), 1, 4, 6, or 11.")
     p.add_argument("--no-partial", action="store_true", help="Disable open partial-ORF calls at contig boundaries.")
     p.add_argument("--model", choices=("universal", "ab-initio"), default="universal",
                    help="Prediction model: universal (default, bundled 2.31 MB folded INT8 ONNX on CPU, automatic CUDA FP16 when onnxruntime-gpu is installed) or ab-initio (temporary training-free fallback for genetic code 6 or fast zero-neural runs).")
     p.add_argument("--diag-json", type=Path, default=None, help="Optional path to write diagnostic summary JSON.")
+    pv = sub.add_parser("verify-merkle", help="Verify SCANSION GFF3 Merkle provenance headers (<5 ms).")
+    pv.add_argument("gff3", type=Path, help="Annotated GFF3 file with ##scansion-*-merkle headers.")
+    pv.add_argument("--fasta", type=Path, default=None, help="Optional genome FASTA to verify fasta-merkle root.")
+
+    pp = sub.add_parser("annotate-pbx", help="Attach .pbx single-cell expression support to an existing SCANSION GFF3.")
+    pp.add_argument("gff3", type=Path, help="Input SCANSION GFF3 file.")
+    pp.add_argument("--pbx", required=True, help="Local .pbx file path or HTTP(S) .pbx URL.")
+    pp.add_argument("-o", "--output", type=Path, default=None, help="Optional output GFF3 path with pbx_* attributes.")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "verify-merkle":
+        from .provenance import verify_provenance
+        vr = verify_provenance(args.gff3, fasta_path=args.fasta)
+        print(json.dumps(vr.__dict__, indent=2))
+        return 0 if vr.ok else 1
+    if args.command == "annotate-pbx":
+        from .pbx import annotate_with_pbx
+        pr = annotate_with_pbx(args.gff3, args.pbx, output_gff3=args.output)
+        print(json.dumps({
+            "source": pr.source, "n_cells": pr.n_cells, "n_genes": pr.n_genes,
+            "n_predicted": pr.n_predicted, "n_matched": pr.n_matched, "n_expressed": pr.n_expressed,
+            "annotated_gff3": (str(pr.annotated_gff3) if pr.annotated_gff3 else None),
+        }, indent=2))
+        return 0
     if args.command == "predict":
         try:
             res = annotate(
@@ -46,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
             args.output,
             rna=args.rna,
             proteins=args.proteins,
+            pbx=args.pbx,
             output_gtf=args.gtf,
             output_proteins=args.faa,
             fdr=args.fdr,

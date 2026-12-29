@@ -6,12 +6,12 @@ https://github.com/user-attachments/assets/a731adfb-f17b-4656-88f0-ac0be8573704
 
 **Zero-retrain eukaryotic and prokaryotic gene prediction with zero tuning knobs.**
 
-SCANSION (v1.7.0) predicts protein-coding genes from raw genomic FASTA (`.fa`, `.fna`, `.fa.gz`) with a bundled universal neural model (folded INT8 on CPU, automatic CUDA FP16 with `onnxruntime-gpu`) and a self-calibrating C++20/OpenMP decoder (`pip install scansion`). Pass `--model ab-initio` for training-free or code-6 runs; RNA-seq and protein hints enter the same model.
+SCANSION (v1.7.2) predicts protein-coding genes from raw genomic FASTA (`.fa`, `.fna`, `.fa.gz`) with a bundled universal neural model (folded INT8 on CPU, automatic CUDA FP16 with `onnxruntime-gpu`) and a self-calibrating C++20/OpenMP decoder (`pip install scansion`). Pass `--model ab-initio` for training-free or code-6 runs; RNA-seq and protein hints enter the same model.
 
 ![SCANSION v1.4.0 Benchmark Overview](figures/fig_v140_benchmarks.png)
 
 
-## Known issues (1.7.0)
+## Known issues (1.7.2)
 
 *(Items 3–5 below carry forward earlier v1.4.3–v1.4.5 baseline notes that predate the v1.7.0 tandem-repeat and reversed-DNA reductions summarized below.)*
 
@@ -28,6 +28,36 @@ SCANSION (v1.7.0) predicts protein-coding genes from raw genomic FASTA (`.fa`, `
 - **Reverse-complement and contig-order invariance (whole-assembly exact in 1.4.5; residual edit sensitivity):** Whole-assembly reverse-complementation and contig reordering now yield 1.0000 exact-gene agreement (0 differing genes) across all six tested whole genomes (*E. coli*, *S. cerevisiae*, *F. graminearum*, *Z. mays* chr10, *U. maydis*, and *L. major*) as well as active `--rna` and `--proteins` runs via fixed internal contig canonicalization. Because residual inner-step asymmetry remains (uncanonicalized Layer-1 RC agreement: 0.9973 *E. coli*, 0.9762 *S. cerevisiae* vs 0.9935 in 1.4.4, 0.9422 *F. graminearum*, 0.7504 *Z. mays* chr10 vs 0.2903), terminal-base edits that flip a contig's chosen orientation can still move calls (11 genes on *E. coli*, 94 on *S. cerevisiae*; ~5%–6% borderline calls on *F. graminearum* even without flipping). 3-run repeat determinism remains exact (0.0 pp, bit-identical GFF3).
 - **Vertebrate 5-seed gene-structure variability:** Across 5 seeds, chicken chr10 flips 30.0% of complete gene models (vs 30.4% in v1.5.0), while exon F1 stays within 84.9–85.3 (3%–4% exon flips).
 
+### What's New in v1.7.2 (Multi-Copy Paralog Recovery, Zero-Dep `.pbx` Ingestion & Merkle Provenance)
+
+SCANSION **v1.7.2** builds directly on live v1.7.1 (`+6` net lines in `src/scansion/_core/`, zero new mandatory dependencies, zero new model weights) with four targeted improvements:
+1. **Continuous copy-number neural repeat weighting (`physics.hpp`, `coding.hpp`, `engine.hpp`):** Packs 4-bit normalized dinucleotide entropy $h_2$ and 3-bit continuous logarithmic copy-number excess $c_f = \min(1, \log(\mathrm{cnt}/\mathrm{thr})/\log 3.5)$ inside the existing 1 B/bp repeat mask. Preserves full Stage-2 base EM repeat protection on repeat-rich eukaryotes while recovering genuine 4–15-copy paralog, plasmid, and prophage families (*B. burgdorferi* `82.41 → 86.46`, *E. faecium* `89.47 → 90.66` with `>=4`-copy recall `20.0% → 88.6%`, *E. coli* O157:H7 `87.16 → 88.08`, *D. discoideum* `59.05 → 60.70`) and holding 25-copy dispersed transposable-element ORFs at `0 / 25` calls in both modes.
+2. **Zero-dependency `.pbx` (PBX1 v1) single-cell expression ingestion:** Streams per-gene counts and expressing-cell fractions from local `.pbx` files or HTTP(S) Range URLs using only `numpy` and Python's standard library (`load_pbx_expression`, `annotate_with_pbx`, `predict_genes(..., pbx=...)`, `scansion predict --pbx`, and `scansion annotate-pbx`), attaching optional post-hoc GFF3 attributes without changing predicted coordinates, scores, or `--fdr` nesting.
+3. **Contig-order-invariant Merkle provenance headers (`< 5 ms` annotation-only / small-FASTA verification):** Stamps written GFF3 outputs with `##scansion-fasta-merkle`, `##scansion-annotation-merkle`, `##scansion-provenance-root`, and `##scansion-model-sha256`, verifiable via `scansion.verify_provenance()` or `scansion verify-merkle <gff3> --fasta <genome.fa>`.
+4. **Paired 8-thread CPU certification (`v1.7.1 → v1.7.2`):** 27-genome mean Exon / Gene F1 rises **`80.96 / 62.74 → 81.04 / 62.85` (`+0.08 / +0.11` pp)**, peak whole-tree RSS drops **`4.69 → 4.54 GiB` (`-0.15` GiB)** at exact wall parity (`266.3s → 266.5s`), `160-Mb` M1/M2 & `fgram_with_null_spikes` stay `0 / 0 / 0` spike FPs, and all `21 / 21` pytest files pass.
+
+### Paired v1.7.1 vs v1.7.2 Benchmark Summary (8-thread CPU, identical hardware)
+
+| Benchmark / Suite | v1.7.1 Exon / Gene F1 | v1.7.2 Exon / Gene F1 | Delta (pp) | Wall (8t) |
+| --- | ---: | ---: | ---: | ---: |
+| **All 27 real genomes (mean)** | 80.96 / 62.74 | **81.04 / 62.85** | +0.08 / +0.11 | 266.3s → 266.5s |
+| **Intact 9 eukaryotes (mean)** | 79.66 / 58.01 | **79.69 / 58.01** | +0.03 / +0.00 | 346.6s → 348.4s |
+| **Fragmented 3 eukaryotes (mean)** | 73.47 / 40.78 | **73.46 / 40.88** | -0.01 / +0.10 | 577.7s → 580.0s |
+| **Blind Val-5 holdout (mean)** | 79.77 / 46.69 | **79.90 / 46.92** | +0.13 / +0.23 | 219.1s → 220.0s |
+| **Prokaryotes & misc 10 (mean)** | 84.96 / 81.60 | **85.11 / 81.76** | +0.15 / +0.16 | 124.2s → 122.1s |
+| *H. sapiens* chr19 | 75.60 / 46.28 | **75.41 / 46.25** | -0.19 / -0.03 | 372.9s → 387.6s |
+| *G. gallus* chr10 (intact) | 85.66 / 46.49 | **85.61 / 46.00** | -0.05 / -0.49 | 183.4s → 196.2s |
+| *Z. mays* chr10 (intact) | 72.83 / 51.12 | **72.81 / 51.17** | -0.02 / +0.05 | 944.7s → 944.7s |
+| *P. marinus* (blind Val-5) | 79.10 / 30.44 | **79.42 / 31.13** | +0.32 / +0.69 | 280.2s → 272.3s |
+| *P. maniculatus* (blind Val-5) | 87.27 / 46.15 | **87.25 / 46.43** | -0.02 / +0.28 | 310.4s → 323.6s |
+| *G. gallus* chr10 N50=50kb | 80.80 / 26.84 | **80.97 / 27.32** | +0.17 / +0.48 | 197.7s → 216.6s |
+| *Z. mays* chr10 N50=50kb | 72.80 / 48.33 | **72.62 / 48.15** | -0.18 / -0.18 | 1034.5s → 1037.5s |
+| *S. acidocaldarius* (archaea) | 82.38 / 82.51 | **82.38 / 82.51** | +0.00 / +0.00 | 42.8s → 42.1s |
+| AMR plasmid p4C141 | 82.11 / 82.39 | **82.11 / 82.39** | +0.00 / +0.00 | 5.3s → 4.1s |
+
+- **Peak whole-tree RSS (27 real genomes):** `4.69 GiB → 4.54 GiB` (`-0.15 GiB`); **Mean 8-thread wall:** `266.3s → 266.5s` (`1.00x`).
+- **Adversarial spikes & nulls:** `160-Mb` M1 / M2 spikes `0 / 0 → 0 / 0` FP; `degraded_real_L1_div15` `0` FP; structureless `1 / 20 / 160 Mb` uniform nulls `0 / 0 / 0` FP; `append_10mb` vs `prepend_10mb` role-swap `0 / 0` spike FP (`symdiff = 0`); `12` standalone controls `4,067 → 4,079`, `GAA_div30`/`GAA_div50` `726 → 722`, `hg38_chr19_pseudogenes` `73 → 42` (`dinuc_5mb`, `rmsk_dna/line/satellite/sine` remain `0` FP).
+
 ### What's New in v1.7.1 (Robustness, Calibration & Edge-Case Hardening)
 
 SCANSION **v1.7.1** is a targeted statistical and systems hardening release on top of v1.7.0 (same unified FB-MEA decoder and ONNX weights, zero new tuning flags):
@@ -37,27 +67,6 @@ SCANSION **v1.7.1** is a targeted statistical and systems hardening release on t
 - **Heteroscedastic multi-GC & small-contig statistical invariance:** Replaces global-GC repeat occupancy, unweighted GC binning, coding-contaminated CGI fitting, and global tandem match probability with local-GC histograms, ACGT-weighted 1D Ckmeans GC binning (within-bin excess SD `<= 0.042`), per-bin non-coding CGI fitting, and per-bin `p_match` (`0/300 → 300/300` recall on a 90/10 AT/GC mixture), plus Empirical-Bayes Dirichlet-Multinomial dicodon regularization (`0 → 91` *ab-initio* / `89` universal genes on RefSeq *S. cerevisiae* chr I).
 - **Universal repeat masking, clean calibration negatives, depth-normalized RNA & evidence I/O:** Enforces `dispersed_rep_mask` identically in universal mode (`25/25 → 0/25` multi-copy TE ORFs), excludes both-strand CDS intervals from `base_body_cal.bin` upstream negatives (`89.0% → 0.0%` contamination), uses a depth-normalized Geometric-vs-Geometric RNA Bayes factor dropping `c <= 0` with non-finite guards, enforces double-precision tiled IIR CPU reference parity (`< 1e-9`), transparently unpacks `.gz` `--rna`/`--proteins` inputs and GFF3 percentage `Identity`, symmetrically scales site logits via 2-fold OOF joint temperature, exposes `seed` in `annotate()`/`predict_genes()`, and gracefully abstains on unsupported genetic codes (`GAA_div30`/`GAA_div50` crashes `2 → 0`).
 
-### Paired v1.7.0 vs v1.7.1 Benchmark Summary (8-thread CPU, identical hardware)
-
-| Benchmark / Suite | v1.7.0 Exon / Gene F1 | v1.7.1 Exon / Gene F1 | Delta (pp) | Wall (8t) |
-| --- | ---: | ---: | ---: | ---: |
-| **All 27 real genomes (mean)** | 81.02 / 62.72 | **80.96 / 62.74** | -0.06 / +0.02 | 246.5s → 266.3s |
-| **Intact 9 eukaryotes (mean)** | 79.84 / 58.01 | **79.66 / 58.01** | -0.18 / +0.00 | 325.2s → 346.6s |
-| **Fragmented 3 eukaryotes (mean)** | 73.57 / 40.71 | **73.47 / 40.78** | -0.10 / +0.07 | 543.9s → 577.7s |
-| **Blind Val-5 holdout (mean)** | 79.64 / 46.39 | **79.77 / 46.69** | +0.13 / +0.30 | 202.5s → 219.1s |
-| **Prokaryotes & misc 10 (mean)** | 85.02 / 81.73 | **84.96 / 81.60** | -0.06 / -0.13 | 108.4s → 124.2s |
-| *H. sapiens* chr19 | 75.37 / 45.42 | **75.60 / 46.28** | +0.23 / +0.86 | 368.8s → 372.9s |
-| *G. gallus* chr10 (intact) | 85.56 / 43.71 | **85.66 / 46.49** | +0.10 / +2.78 | 161.2s → 183.4s |
-| *Z. mays* chr10 (intact) | 73.69 / 53.91 | **72.83 / 51.12** | -0.86 / -2.79 | 902.9s → 944.7s |
-| *P. marinus* (blind Val-5) | 78.04 / 29.74 | **79.10 / 30.44** | +1.06 / +0.70 | 264.4s → 280.2s |
-| *P. maniculatus* (blind Val-5) | 87.04 / 44.52 | **87.27 / 46.15** | +0.23 / +1.63 | 289.5s → 310.4s |
-| *G. gallus* chr10 N50=50kb | 81.69 / 26.13 | **80.80 / 26.84** | -0.89 / +0.71 | 183.3s → 197.7s |
-| *Z. mays* chr10 N50=50kb | 72.20 / 48.75 | **72.80 / 48.33** | +0.60 / -0.42 | 985.3s → 1034.5s |
-| *S. acidocaldarius* (archaea) | 82.37 / 82.50 | **82.38 / 82.51** | +0.01 / +0.01 | 28.7s → 42.8s |
-| AMR plasmid p4C141 | 80.43 / 80.71 | **82.11 / 82.39** | +1.68 / +1.68 | 2.9s → 5.3s |
-
-- **Peak whole-tree RSS (27 real genomes):** `4.53 GiB → 4.69 GiB` (`+0.16 GiB`); **Mean 8-thread wall:** `246.5s → 266.3s` (`1.08x`).
-- **Adversarial spikes & nulls:** `160-Mb` M1 / M2 spikes `4 / 8 → 0 / 0` FP; `degraded_real_L1_div15` `0` FP; `GAA_div30`/`GAA_div50` crashes `2 → 0`; structureless `1 / 20 / 160 Mb` uniform nulls `0 / 0 / 0` FP; `append_10mb` vs `prepend_10mb` role-swap `0 / 0` spike FP (`symdiff = 0`). Honest trade-off: relaxing global decoy pseudocounts and replacing fixed dicodon smoothing increases calls on standalone synthetic degraded-tandem / reversed-coding sequences (`2,572 → 4,067` across the 12 non-crashing standalone controls, plus `726` on the 2 previously crashing `GAA_div30`/`GAA_div50` inputs; `dinuc_5mb`, `rmsk_dna/line/satellite/sine` remain `0` FP).
 
 ## What's New in v1.7.0
 

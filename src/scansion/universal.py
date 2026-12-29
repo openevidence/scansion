@@ -1630,6 +1630,11 @@ def run_universal_pipeline(
                 "universal_int_ic_dll": int_ic_dll,
                 "universal_ibody_written": bool(ibody_file is not None and ibody_file.is_file()),
                 "universal_provider": (sess.get_providers()[0] if sess is not None else "override"),
+                "model_sha256": (
+                    "override"
+                    if _scorer_override is not None
+                    else (hashlib.sha256(mp.read_bytes()).hexdigest() if (mp is not None and Path(mp).is_file()) else "")
+                ),
             }
             if floor_off == 0:
                 _finish_hook("ABSTAIN")

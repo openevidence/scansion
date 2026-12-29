@@ -7,8 +7,10 @@ from .api import (
     annotate,
     predict_genes,
 )
+from .pbx import PbxError, PbxExpressionSummary, PbxValidationResult, annotate_with_pbx, load_pbx_expression
+from .provenance import ProvenanceCheckResult, verify_provenance
 
-__version__ = "1.7.1"
+__version__ = "1.7.2"
 
 __all__ = [
     "AnnotationDiagnostics",
@@ -16,5 +18,12 @@ __all__ = [
     "GenePrediction",
     "annotate",
     "predict_genes",
+    "PbxError",
+    "PbxExpressionSummary",
+    "PbxValidationResult",
+    "annotate_with_pbx",
+    "load_pbx_expression",
+    "ProvenanceCheckResult",
+    "verify_provenance",
     "__version__",
 ]

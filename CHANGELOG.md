@@ -2,6 +2,16 @@
 
 All notable changes to SCANSION are documented in this file. See `README.md` for full benchmark tables.
 
+## 1.7.2 (2026-12-28)
+
+### Added
+- Zero-dependency `.pbx` (PBX1 v1) single-cell expression ingestion (`scansion.load_pbx_expression`, `scansion.annotate_with_pbx`, optional `pbx=` argument on `annotate()` / `predict_genes()`, `--pbx` on `scansion predict`, and standalone `scansion annotate-pbx`) using only `numpy` and Python's standard library.
+- Contig-order-invariant Merkle provenance headers (`##scansion-fasta-merkle`, `##scansion-annotation-merkle`, `##scansion-provenance-root`, `##scansion-model-sha256`) on written GFF3 outputs with `< 5 ms` annotation-only / small-FASTA verification via `scansion.verify_provenance()` and `scansion verify-merkle`.
+
+### Changed
+- Replaced uniform post-threshold neural repeat clamping with 1-byte packed 4-bit normalized dinucleotide entropy ($h_2$) and 3-bit continuous logarithmic copy-number excess ($\min(1, \log(\mathrm{cnt}/\mathrm{thr})/\log 3.5)$), restoring 4–15-copy paralog, plasmid, and prophage recall (*B. burgdorferi* `82.41 -> 86.46`, *E. faecium* `89.47 -> 90.66`, *E. coli* O157:H7 `87.16 -> 88.08`, *D. discoideum* `59.05 -> 60.70`) while maintaining `0 / 25` calls on 25-copy dispersed transposable-element ORFs, lifting 27-genome mean Exon / Gene F1 to `81.04 / 62.85` (`+0.08 / +0.11 pp`), and reducing peak whole-tree RSS from `4.69` to `4.54` GiB.
+- Updated `scansion predict --fdr` help string to document that universal plan calibration uses fixed reference `0.05` so final predictions nest strictly across `--fdr` thresholds.
+
 ## v1.7.1 — 2026-12-28
 
 ### Fixed

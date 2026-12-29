@@ -830,8 +830,9 @@ struct AdaptiveRepeatCounter {
     }
 
     // Packed 1 B/bp repeat mask (zero extra persistent RAM): bit 0 matches build_repeat_mask() exactly
-    // (run-closed dispersed repeat flag), and bits 1..7 store the quantized cluster-mean normalized
-    // dinucleotide Shannon entropy h2 in [0..127].
+    // (run-closed dispersed repeat flag), bits 1..4 store the quantized cluster-mean normalized
+    // dinucleotide Shannon entropy h2 in [0..15], and bits 5..7 store continuous logarithmic copy-number
+    // excess copy_f = min(1, log(cnt / thr) / log(3.5)) in [0..7].
     std::vector<uint8_t> build_repeat_code(const std::vector<uint8_t>& seq) const {
         const size_t L = seq.size();
         std::vector<uint8_t> mask(L, 0);
@@ -839,9 +840,10 @@ struct AdaptiveRepeatCounter {
         const int shift_rev = 2 * (k - 1);
         const size_t half_k = size_t(k / 2);
         std::vector<uint32_t> hits;
-        std::vector<uint8_t> hh2;
+        std::vector<uint8_t> hh2, hcf;
         hits.reserve(L / 16 + 64);
         hh2.reserve(L / 16 + 64);
+        hcf.reserve(L / 16 + 64);
         uint64_t fwd = 0, rev = 0;
         int valid = 0, gc_win = 0;
         for (size_t i = 0; i < L; ++i) {
@@ -857,10 +859,15 @@ struct AdaptiveRepeatCounter {
             if (++valid >= k) {
                 uint64_t can = (fwd < rev) ? fwd : rev;
                 uint8_t cnt = query_count(can);
-                if (cnt >= uint8_t(thr_by_gc[gc_win])) {
+                const uint8_t thr_w = uint8_t(thr_by_gc[gc_win]);
+                if (cnt >= thr_w) {
                     hits.push_back(uint32_t(i - half_k));
                     float h2 = dinuc_entropy_norm(can, k);
-                    hh2.push_back(uint8_t(std::clamp(int(std::lround(h2 * 127.0f)), 0, 127)));
+                    // Pack 4-bit dinucleotide entropy h2 (bits 1..4) and 3-bit continuous logarithmic
+                    // copy-number excess copy_f = min(1, log(cnt/thr_w)/log(3.5)) (bits 5..7) in 1 B/bp.
+                    float cf = float(std::min(1.0, std::log(double(cnt) / double(std::max<int>(1, thr_w))) / std::log(3.5)));
+                    hh2.push_back(uint8_t(std::clamp(int(std::lround(h2 * 15.0f)), 0, 15)));
+                    hcf.push_back(uint8_t(std::clamp(int(std::lround(cf * 7.0f)), 0, 7)));
                 }
             }
         }
@@ -870,10 +877,11 @@ struct AdaptiveRepeatCounter {
             size_t j = i + 1;
             while (j < hits.size() && hits[j] - hits[j - 1] <= bridge_gap) ++j;
             if (j - i >= 4) {
-                uint64_t hsum = 0;
-                for (size_t t = i; t < j; ++t) hsum += hh2[t];
-                uint8_t havg = uint8_t(std::clamp<uint64_t>(hsum / uint64_t(j - i), 0, 127));
-                uint8_t code = uint8_t(1u | (havg << 1));
+                uint64_t hsum = 0, csum = 0;
+                for (size_t t = i; t < j; ++t) { hsum += hh2[t]; csum += hcf[t]; }
+                uint8_t havg = uint8_t(std::clamp<uint64_t>((hsum + uint64_t(j - i) / 2) / uint64_t(j - i), 0, 15));
+                uint8_t cavg = uint8_t(std::clamp<uint64_t>((csum + uint64_t(j - i) / 2) / uint64_t(j - i), 0, 7));
+                uint8_t code = uint8_t(1u | (havg << 1) | (cavg << 5));
                 size_t lo = (hits[i] > half_k) ? (hits[i] - half_k) : 0;
                 size_t hi = std::min(L, size_t(hits[j - 1]) + half_k + 1);
                 for (size_t p = lo; p < hi; ++p) mask[p] = code;

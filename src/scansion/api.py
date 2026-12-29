@@ -64,6 +64,7 @@ class AnnotationResult:
     diagnostics: AnnotationDiagnostics = field(default_factory=AnnotationDiagnostics)
     gff3_path: Optional[Path] = None
     universal_diagnostics: Optional[Dict[str, object]] = None
+    pbx_validation: Optional[object] = None
 
 
 def _locate_core_binary() -> Path:
@@ -151,6 +152,7 @@ def annotate(
     genetic_code: str | int = "auto",
     model: str = "universal",
     seed: Optional[int] = None,
+    pbx: Optional[str | os.PathLike] = None,
     _scorer_override=None,
 ) -> AnnotationResult:
     """Annotate eukaryotic or prokaryotic genes from raw genomic FASTA (zero retraining).
@@ -215,6 +217,34 @@ def annotate(
             raise ValueError(f"Unknown model {model!r}; expected 'ab-initio' or 'universal'.")
 
         genes = _parse_gff3_predictions(gff_out)
+        pbx_val = None
+        if pbx is not None:
+            from .pbx import annotate_with_pbx
+            pbx_val = annotate_with_pbx(
+                gff_out,
+                pbx,
+                output_gff3=(gff_out if output_gff3 is not None else None),
+            )
+        if output_gff3 is not None and gff_out.is_file():
+            from . import __version__
+            from .provenance import (
+                compute_annotation_merkle,
+                compute_fasta_merkle,
+                compute_provenance_root,
+                stamp_gff3_provenance,
+            )
+            fm = compute_fasta_merkle(genome_path)
+            am = compute_annotation_merkle(genes)
+            msha = "ab-initio" if (model == "ab-initio" or (univ_info and univ_info.get("universal_abstained"))) else str(univ_info.get("model_sha256") or "")
+            pr_root = compute_provenance_root(fm, am, msha, __version__)
+            stamp_gff3_provenance(
+                gff_out,
+                fasta_merkle=fm,
+                annotation_merkle=am,
+                provenance_root=pr_root,
+                model_sha256=msha,
+                version=__version__,
+            )
         diag_dict = json.loads(diag_path.read_text(encoding="utf-8")) if diag_path.is_file() else {}
         diag = AnnotationDiagnostics(**{k: v for k, v in diag_dict.items() if hasattr(AnnotationDiagnostics, k)})
 
@@ -228,6 +258,7 @@ def annotate(
             diagnostics=diag,
             gff3_path=Path(output_gff3) if output_gff3 is not None else None,
             universal_diagnostics=(univ_info if univ_info else None),
+            pbx_validation=pbx_val,
         )
 
 
@@ -240,6 +271,7 @@ def predict_genes(
     genetic_code: str | int = "auto",
     model: str = "universal",
     seed: Optional[int] = None,
+    pbx: Optional[str | os.PathLike] = None,
 ) -> AnnotationResult:
     """In-memory convenience wrapper accepting `{contig_name: dna_string}`."""
     with tempfile.TemporaryDirectory(prefix="scansion_mem_") as td:
@@ -249,4 +281,4 @@ def predict_genes(
                 fh.write(f">{name}\n")
                 for i in range(0, len(seq), 80):
                     fh.write(seq[i : i + 80] + "\n")
-        return annotate(fa, fdr=fdr, threads=threads, allow_partial=allow_partial, genetic_code=genetic_code, model=model, seed=seed)
+        return annotate(fa, fdr=fdr, threads=threads, allow_partial=allow_partial, genetic_code=genetic_code, model=model, seed=seed, pbx=pbx)
