@@ -1486,7 +1486,7 @@ struct UniversalBundle {
                                 for (size_t q = 0; q < 3; ++q) {
                                     const uint8_t mv = (*dispersed_rep_mask)[lp + q];
                                     if (mv & 1u) {
-                                        const double h2 = double(mv >> 1) / 127.0;
+                                        const double h2 = (double((mv >> 1) & 15u) / 15.0) * (double(mv >> 5) / 7.0);
                                         wh_sum += h2 * h2;
                                     }
                                 }
