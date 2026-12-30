@@ -2,6 +2,17 @@
 
 All notable changes and historical benchmark tables for SCANSION are documented in this file.
 
+## 1.7.3 — 2026-12-29
+
+### Workflow Compliance, Soft-Masking, High-Core Scaling & Streaming I/O
+- **GFF3 v1.26 compliance (`_core/main.cpp`):** Multi-exon `CDS` records of a transcript now share one identical `ID=<tid>.cds;Parent=<tid>` (keeping distinct `.exon1`, `.exon2`, ... IDs), `##sequence-region <seqid> 1 <len>` directives are emitted after `##gff-version 3`, and partial genes emit standard `partial=true` with strand-aware `start_range` / `end_range`.
+- **GTF2.2 compliance (`io.py`, `api.py`):** `--gtf` now emits standard `gene`, `transcript`, `exon`, `CDS` (excluding the 3-bp terminal stop codon on complete 3' transcripts), `start_codon`, and `stop_codon` rows — including split start/stop codons across splice junctions on both strands — while preserving GFF3 column 8 `phase`.
+- **Prokaryotic initiator Methionine (`io.py`):** `--faa` now translates complete 5' alternative start codons (`GTG`/`TTG` in Genetic Code 11; `GTG`/`TTG`/`TTA`/`CTG` in Genetic Code 4) as `M` while keeping internal codons and 5'-partial genes unchanged.
+- **RepeatMasker / EDTA soft-masking (`_core/dna.hpp`, `main.cpp`, `engine.hpp`):** Lowercase `acgt` bases are preserved in a compact 1-bit/bp bitmask at ingest and integrated canonically into the unified 1-byte dispersed-repeat code using exact reverse-complement-symmetric local 65-bp dinucleotide entropy ($h_2$) and 301-bp ORF-scale soft-mask density (coupled `(h2, cf)` selection against de novo $k$-mer repeat scores), suppressing soft-masked transposon ORFs while preserving short low-complexity coding tracts and keeping all-uppercase / all-lowercase FASTAs byte-identical.
+- **64–128 core scaling (`universal.py`, `_core/engine.hpp`, `_core/physics.hpp`):** Removed the 16-worker cap and 64-tile synchronization barrier in `universal` mode in favor of a continuous bounded sliding window, and added deterministic intra-contig OpenMP chunking across Stage-0 scanning, repeat-code construction, and base-site extraction (`1t == 16t == 60t`).
+- **Zero `/tmp` blowout & streaming FASTA export (`api.py`, `io.py`, `cli.py`, `universal.py`):** Added `--tmp-dir`, `--cds` (spliced nucleotide CDS FASTA), and live stderr progress (`--quiet` to silence). Protein (`--faa`) and CDS (`--cds`) writers now stream input FASTA one contig at a time instead of loading the entire genome into Python memory.
+- **`.pbx` hardening & CLI mapping (`_pbx.py`, `pbx.py`, `cli.py`):** Added RFC 1951 (1,032x) and shard-metadata pre-allocation bounds checks before `np.empty`, `--gene-id-map` and `--reference-gff` overlap mapping on `scansion annotate-pbx`, a clear stderr warning when zero genes match, and full stripping of stale `pbx_*` attributes from unmatched genes when re-annotating with a second `.pbx` atlas.
+
 ## 1.7.2 (2026-12-28)
 
 ### Added

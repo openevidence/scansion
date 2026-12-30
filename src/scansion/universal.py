@@ -30,10 +30,11 @@ import json
 import math
 import os
 import struct
+import sys
 import shutil
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -779,7 +780,7 @@ def _score_batch_strands_onnx(
         if scorer_override is not None:
             return idx, off, scorer_override(x, off)[:, margin_len : margin_len + clen]
         oh = _build_oh(x)[None]
-        lg = sess.run(None, {in_name: oh})[0][0, :, margin_len : margin_len + clen]
+        lg = sess.run(None, {in_name: np.require(oh, requirements=["C", "A"])})[0][0, :, margin_len : margin_len + clen]
         return idx, off, lg.astype(np.float32, copy=False)
 
     bufs = [
@@ -796,12 +797,10 @@ def _score_batch_strands_onnx(
     sp_l: List[List[np.ndarray]] = [[] for _ in items]; ss_l: List[List[np.ndarray]] = [[] for _ in items]
 
     GPU_BS = 8
-    for c0 in range(0, len(flat_tasks), 64):
-        sub_tasks = flat_tasks[c0 : c0 + 64]
+    def _iter_scored_tiles():
         if use_cuda and sess is not None and scorer_override is None:
-            chunk_outs = []
-            for g0 in range(0, len(sub_tasks), GPU_BS):
-                bt = sub_tasks[g0 : g0 + GPU_BS]
+            for g0 in range(0, len(flat_tasks), GPU_BS):
+                bt = flat_tasks[g0 : g0 + GPU_BS]
                 nb = len(bt)
                 bx = np.zeros((GPU_BS, in_ch, tile_len), dtype=dtype_use)
                 if in_ch == 6:
@@ -814,64 +813,82 @@ def _score_batch_strands_onnx(
                     if s1 > s0:
                         x[s0 - t0 : s0 - t0 + (s1 - s0)] = arr[s0:s1]
                     bx[bi, :4, :] = lut_use[x].T
-                out_b = sess.run(None, {in_name: bx})[0][:nb, :, margin_len : margin_len + core_len].astype(np.float32, copy=False)
+                out_b = sess.run(None, {in_name: np.require(bx, requirements=["C", "A"])})[0][:nb, :, margin_len : margin_len + core_len].astype(np.float32, copy=False)
                 for bi, (idx, off) in enumerate(bt):
-                    chunk_outs.append((idx, off, out_b[bi]))
-        elif pool is not None and len(sub_tasks) > 1 and scorer_override is None:
-            chunk_outs = list(pool.map(_run_one, sub_tasks))
+                    yield idx, off, out_b[bi]
+        elif pool is not None and len(flat_tasks) > 1 and scorer_override is None:
+            # Continuous bounded sliding window (zero 64-tile sync barriers) preserving deterministic output order.
+            max_in_flight = max(getattr(pool, "_max_workers", 16) + 8, 32)
+            pending = {}
+            next_submit = 0
+            next_yield = 0
+            ready = {}
+            n_tot = len(flat_tasks)
+            while next_yield < n_tot:
+                while next_submit < n_tot and (len(pending) + len(ready)) < max_in_flight:
+                    fut = pool.submit(_run_one, flat_tasks[next_submit])
+                    pending[fut] = next_submit
+                    next_submit += 1
+                done, _ = wait(pending.keys(), return_when=FIRST_COMPLETED)
+                for fut in done:
+                    ti = pending.pop(fut)
+                    ready[ti] = fut.result()
+                while next_yield in ready:
+                    yield ready.pop(next_yield)
+                    next_yield += 1
         else:
-            chunk_outs = [_run_one(tk) for tk in sub_tasks]
+            for tk in flat_tasks:
+                yield _run_one(tk)
 
-        for idx, off, lg in chunk_outs:
-            arr = items[idx]; L = len(arr); clen = min(core_len, L - off)
-            bf0, bf1, bf2, ib0 = bufs[idx]
-            n_ch = int(lg.shape[0])
-            if n_ch == 7:
-                # 7-ch fused v2: [bf0, bf1, bf2, ib0=(Intron-IG), D-ls0, A-ls1, S-ls2]
-                bf0[off : off + clen] = np.clip(np.round(lg[0, :clen] * q_scale), -127, 127).astype(np.int8)
-                bf1[off : off + clen] = np.clip(np.round(lg[1, :clen] * q_scale), -127, 127).astype(np.int8)
-                bf2[off : off + clen] = np.clip(np.round(lg[2, :clen] * q_scale), -127, 127).astype(np.int8)
-                if ib0 is not None:
-                    ib0[off : off + clen] = np.clip(np.round(lg[3, :clen] * q_scale), -127, 127).astype(np.int8)
-            elif n_ch == 6:
-                # 6-ch fused v2 (no intron track): [bf0, bf1, bf2, D-ls0, A-ls1, S-ls2]
-                bf0[off : off + clen] = np.clip(np.round(lg[0, :clen] * q_scale), -127, 127).astype(np.int8)
-                bf1[off : off + clen] = np.clip(np.round(lg[1, :clen] * q_scale), -127, 127).astype(np.int8)
-                bf2[off : off + clen] = np.clip(np.round(lg[2, :clen] * q_scale), -127, 127).astype(np.int8)
-            else:
-                # 9-ch raw: [IG, f0, f1, f2, Intron, D, A, S, E]
-                non_cds_l = np.logaddexp(lg[0, :clen], lg[4, :clen])
-                bf0[off : off + clen] = np.clip(np.round((lg[1, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
-                bf1[off : off + clen] = np.clip(np.round((lg[2, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
-                bf2[off : off + clen] = np.clip(np.round((lg[3, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
-                if ib0 is not None:
-                    ib0[off : off + clen] = np.clip(np.round((lg[4, :clen] - lg[0, :clen]) * q_scale), -127, 127).astype(np.int8)
-            # Ambiguous / hard-masked N bases carry zero sequence information: emit exact 0 on all body & intron tracks.
-            n_mask = arr[off : off + clen] >= 4
-            if np.any(n_mask):
-                for _tr in (bf0, bf1, bf2, ib0):
-                    if _tr is not None:
-                        _sl = _tr[off : off + clen]
-                        _sl[n_mask] = 0
-                        _tr[off : off + clen] = _sl
-            sub = arr[off : min(L, off + clen + 2)]
-            if len(sub) < 3:
-                continue
-            n0 = min(clen, len(sub) - 2)
-            b0, b1, b2 = sub[:n0], sub[1 : n0 + 1], sub[2 : n0 + 2]
-            dm = np.flatnonzero((b0 == 2) & ((b1 == 3) | (b1 == 1)))
-            if len(dm):
-                dp_l[idx].append((off + dm).astype(np.uint32))
-                ds_l[idx].append(np.clip(lg[4, dm] if n_ch == 7 else (lg[3, dm] if n_ch == 6 else (lg[5, dm] - ls_site[0])), -15.0, 15.0).astype(np.float32))
-            am = np.flatnonzero((b0 == 0) & (b1 == 2))
-            if len(am):
-                ap_l[idx].append((off + am).astype(np.uint32))
-                as_l[idx].append(np.clip(lg[5, am] if n_ch == 7 else (lg[4, am] if n_ch == 6 else (lg[6, am] - ls_site[1])), -15.0, 15.0).astype(np.float32))
-            sm = np.flatnonzero(((b0 == 0) | (b0 == 2) | (b0 == 3)) & (b1 == 3) & (b2 == 2))
-            if len(sm):
-                sp_l[idx].append((off + sm).astype(np.uint32))
-                ss_l[idx].append(np.clip(lg[6, sm] if n_ch == 7 else (lg[5, sm] if n_ch == 6 else (lg[7, sm] - ls_site[2])), -15.0, 15.0).astype(np.float32))
-
+    for idx, off, lg in _iter_scored_tiles():
+        arr = items[idx]; L = len(arr); clen = min(core_len, L - off)
+        bf0, bf1, bf2, ib0 = bufs[idx]
+        n_ch = int(lg.shape[0])
+        if n_ch == 7:
+            # 7-ch fused v2: [bf0, bf1, bf2, ib0=(Intron-IG), D-ls0, A-ls1, S-ls2]
+            bf0[off : off + clen] = np.clip(np.round(lg[0, :clen] * q_scale), -127, 127).astype(np.int8)
+            bf1[off : off + clen] = np.clip(np.round(lg[1, :clen] * q_scale), -127, 127).astype(np.int8)
+            bf2[off : off + clen] = np.clip(np.round(lg[2, :clen] * q_scale), -127, 127).astype(np.int8)
+            if ib0 is not None:
+                ib0[off : off + clen] = np.clip(np.round(lg[3, :clen] * q_scale), -127, 127).astype(np.int8)
+        elif n_ch == 6:
+            # 6-ch fused v2 (no intron track): [bf0, bf1, bf2, D-ls0, A-ls1, S-ls2]
+            bf0[off : off + clen] = np.clip(np.round(lg[0, :clen] * q_scale), -127, 127).astype(np.int8)
+            bf1[off : off + clen] = np.clip(np.round(lg[1, :clen] * q_scale), -127, 127).astype(np.int8)
+            bf2[off : off + clen] = np.clip(np.round(lg[2, :clen] * q_scale), -127, 127).astype(np.int8)
+        else:
+            # 9-ch raw: [IG, f0, f1, f2, Intron, D, A, S, E]
+            non_cds_l = np.logaddexp(lg[0, :clen], lg[4, :clen])
+            bf0[off : off + clen] = np.clip(np.round((lg[1, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
+            bf1[off : off + clen] = np.clip(np.round((lg[2, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
+            bf2[off : off + clen] = np.clip(np.round((lg[3, :clen] - non_cds_l) * q_scale), -127, 127).astype(np.int8)
+            if ib0 is not None:
+                ib0[off : off + clen] = np.clip(np.round((lg[4, :clen] - lg[0, :clen]) * q_scale), -127, 127).astype(np.int8)
+        # Ambiguous / hard-masked N bases carry zero sequence information: emit exact 0 on all body & intron tracks.
+        n_mask = arr[off : off + clen] >= 4
+        if np.any(n_mask):
+            for _tr in (bf0, bf1, bf2, ib0):
+                if _tr is not None:
+                    _sl = _tr[off : off + clen]
+                    _sl[n_mask] = 0
+                    _tr[off : off + clen] = _sl
+        sub = arr[off : min(L, off + clen + 2)]
+        if len(sub) < 3:
+            continue
+        n0 = min(clen, len(sub) - 2)
+        b0, b1, b2 = sub[:n0], sub[1 : n0 + 1], sub[2 : n0 + 2]
+        dm = np.flatnonzero((b0 == 2) & ((b1 == 3) | (b1 == 1)))
+        if len(dm):
+            dp_l[idx].append((off + dm).astype(np.uint32))
+            ds_l[idx].append(np.clip(lg[4, dm] if n_ch == 7 else (lg[3, dm] if n_ch == 6 else (lg[5, dm] - ls_site[0])), -15.0, 15.0).astype(np.float32))
+        am = np.flatnonzero((b0 == 0) & (b1 == 2))
+        if len(am):
+            ap_l[idx].append((off + am).astype(np.uint32))
+            as_l[idx].append(np.clip(lg[5, am] if n_ch == 7 else (lg[4, am] if n_ch == 6 else (lg[6, am] - ls_site[1])), -15.0, 15.0).astype(np.float32))
+        sm = np.flatnonzero(((b0 == 0) | (b0 == 2) | (b0 == 3)) & (b1 == 3) & (b2 == 2))
+        if len(sm):
+            sp_l[idx].append((off + sm).astype(np.uint32))
+            ss_l[idx].append(np.clip(lg[6, sm] if n_ch == 7 else (lg[5, sm] if n_ch == 6 else (lg[7, sm] - ls_site[2])), -15.0, 15.0).astype(np.float32))
     out = []
     for idx in range(len(items)):
         sites = {
@@ -895,6 +912,8 @@ def run_universal_pipeline(
     *,
     genetic_code: str | int = "auto",
     model_path: Optional[Path] = None,
+    tmp_dir: Optional[str | Path] = None,
+    quiet: bool = False,
     _scorer_override: Optional[Callable[[np.ndarray, int], np.ndarray]] = None,
 ) -> Dict[str, object]:
     """Execute the complete symmetric 3-step universal pipeline (plan -> ONNX score real + decoys -> apply)."""
@@ -916,9 +935,9 @@ def run_universal_pipeline(
     q_scale = float(meta["quant_scale"])
     ls_site = [float(x) for x in meta["site_log_shifts"][:3]]
     t_req = threads if threads > 0 else max(1, os.cpu_count() or 1)
-    # Folded pure-QOperator INT8 uses ~45 MB/worker (707 MB total @ 16w x 1t arena=False, 0.78s/32 tiles, exact 1t==Nt!)
-    n_workers = min(16, t_req)
-    intra_op = 1
+    # Scale smoothly up to 128 cores with zero 16-core cap (~45 MB/worker with arena=False, exact 1t==Nt!).
+    n_workers = max(1, min(t_req, 128))
+    intra_op = max(1, t_req // n_workers)
 
     def _cmd_with_out(cmd_in: List[str], tmp_gff: Path, tmp_diag: Path) -> List[str]:
         out_c = list(cmd_in)
@@ -935,7 +954,10 @@ def run_universal_pipeline(
         if src_diag.is_file():
             shutil.copyfile(src_diag, diag_path)
 
-    with tempfile.TemporaryDirectory(prefix="scansion_univ_") as ud_str:
+    _ud_root = str(Path(tmp_dir)) if tmp_dir is not None else None
+    if _ud_root is not None:
+        Path(_ud_root).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="scansion_univ_", dir=_ud_root) as ud_str:
         ud = Path(ud_str)
         apply_gff = ud / "apply_out.gff3"
         apply_diag = ud / "apply_diag.json"
@@ -1207,7 +1229,7 @@ def run_universal_pipeline(
                     for si, st_ch, arr_st in ((0, "+", arr_can), (1, "-", arr_rc)):
                         cur_b.append((ci, si, st_ch, arr_st))
                         cur_bp += exp_len
-                        if cur_bp >= 4_000_000 or len(cur_b) >= max(32, 4 * n_workers):
+                        if cur_bp >= max(4_000_000, n_workers * 200_000) or len(cur_b) >= max(32, 4 * n_workers):
                             yield cur_b
                             cur_b = []
                             cur_bp = 0
@@ -1227,7 +1249,7 @@ def run_universal_pipeline(
                     for st_ch, arr_st in (("+", arr_d), ("-", LUT_RC[arr_d[::-1]])):
                         cur_db.append((d_name, st_ch, arr_st))
                         cur_dbp += L_d
-                        if cur_dbp >= 4_000_000 or len(cur_db) >= max(32, 4 * n_workers):
+                        if cur_dbp >= max(4_000_000, n_workers * 200_000) or len(cur_db) >= max(32, 4 * n_workers):
                             yield cur_db
                             cur_db = []
                             cur_dbp = 0
@@ -1243,6 +1265,10 @@ def run_universal_pipeline(
                         ibf_out.write(struct.pack("<I", 0))
                     sf_out.write(struct.pack("<I", 0))
 
+                    _tot_bp_plan = sum(int(c["len"]) * 2 for c in ctgs_meta) or 1
+                    _done_bp = 0
+                    if not quiet:
+                        print(f"[SCANSION] Scoring {_tot_bp_plan // 2:,} bp ({n_workers} workers)...", file=sys.stderr, flush=True)
                     for batch in _iter_real_batches():
                         scored_b = _score_batch_strands_onnx(
                             sess, [x[3] for x in batch], tile_len, core_len, margin_len, q_scale, ls_site, pool,
@@ -1548,8 +1574,14 @@ def run_universal_pipeline(
                                         fd_s[fl][0].append(c_sb)
                                         fd_s[fl][1].append(c_sn)
                                         fd_s[fl][2].append((c_pos == s0).astype(np.float64))
+                        _done_bp += sum(len(x[3]) for x in batch)
+                        if not quiet:
+                            _pct = min(100.0, 100.0 * _done_bp / _tot_bp_plan)
+                            print(f"[SCANSION] Neural scoring: {_pct:5.1f}% ({_done_bp:,}/{_tot_bp_plan:,} strand-bp)", file=sys.stderr, flush=True)
                         del scored_b, batch
 
+                    try: (ud / 'base_sites.bin').unlink(missing_ok=True)
+                    except OSError: pass
                     # SYMMETRICALLY score every Stage-3 dinucleotide-shuffled decoy slice through the EXACT SAME ONNX model!
                     for dbatch in _iter_decoy_batches():
                         scored_db = _score_batch_strands_onnx(

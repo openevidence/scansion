@@ -85,7 +85,14 @@ def test_write_gtf_emits_matching_exon_and_cds_rows(tmp_path: Path):
     tx = [r for r in rows if r[2] == "transcript"]
     ex = [r for r in rows if r[2] == "exon"]
     cds = [r for r in rows if r[2] == "CDS"]
-    assert len(tx) == 2
-    assert len(ex) == 4 and len(cds) == 4
+    gn = [r for r in rows if r[2] == "gene"]
+    st = [r for r in rows if r[2] == "start_codon"]
+    sp = [r for r in rows if r[2] == "stop_codon"]
+    assert len(gn) == 2 and len(tx) == 2 and len(ex) == 4 and len(cds) == 4
+    assert len(st) == 2 and len(sp) == 2
     assert all(r[7] == "." for r in ex)
-    assert [(r[0], r[3], r[4], r[6], r[8]) for r in ex] == [(r[0], r[3], r[4], r[6], r[8]) for r in cds]
+    # Per GTF2.2, CDS excludes the 3-bp terminal stop codon (emitted separately as stop_codon).
+    assert (cds[0][3], cds[0][4], cds[1][3], cds[1][4]) == ("100", "220", "350", "497")
+    assert (sp[0][3], sp[0][4]) == ("498", "500")
+    assert (cds[2][3], cds[2][4], cds[3][3], cds[3][4]) == ("803", "950", "1080", "1200")
+    assert (sp[1][3], sp[1][4]) == ("800", "802")

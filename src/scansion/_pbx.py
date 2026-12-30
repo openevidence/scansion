@@ -82,11 +82,27 @@ def _has_zstd() -> bool:
 
 
 def _decompress(data: bytes, codec: int, raw_size: int) -> bytes:
+    if raw_size < 0:
+        raise PbxError(f"Negative raw_size {raw_size}")
     if codec == CODEC_NONE:
+        if raw_size != len(data):
+            raise PbxError(f"Uncompressed payload size mismatch: raw_size={raw_size} != len={len(data)}")
         out = bytes(data)
     elif codec == CODEC_DEFLATE:
-        out = zlib.decompress(data, -15, raw_size or 1)
+        # RFC 1951 hard mathematical maximum compression ratio for deflate is 1032:1.
+        if raw_size > max(1024, len(data) * 1032):
+            raise PbxError(f"Implausible deflate raw_size {raw_size} for {len(data)}-byte payload")
+        dc = zlib.decompressobj(-15)
+        out = dc.decompress(data, raw_size + 1)
+        if dc.unconsumed_tail:
+            raise PbxError(f"Deflate stream exceeded declared raw_size {raw_size}")
+        out += dc.flush()
+        if not dc.eof:
+            raise PbxError(f"Truncated deflate stream (expected {raw_size} bytes, got {len(out)})")
     elif codec == CODEC_ZSTD:
+        # RFC 8878 RLE block ceiling is 128 KiB per 4-byte block (32768:1).
+        if raw_size > max(1024, len(data) * 32768):
+            raise PbxError(f"Implausible zstd raw_size {raw_size} for {len(data)}-byte payload")
         out = None
         try:
             from compression import zstd as _py_zstd
@@ -134,6 +150,43 @@ def _decode_array(raw: bytes, spec: dict[str, Any]) -> Any:
     return arr.reshape(spec["shape"]).copy()
 
 
+def _check_shard_bounds(
+    rows: int,
+    nnz: int,
+    width: int,
+    raw_i: int,
+    comp_i: int,
+    offset_i: int,
+    data_offset: int,
+    max_file_bytes: int,
+    codec: int,
+    label: str,
+) -> None:
+    if width not in (2, 4):
+        raise PbxError(f"Invalid index_width {width} in {label} (expected 2 or 4)")
+    if rows < 0 or nnz < 0 or raw_i < 0 or comp_i < 0 or offset_i < 0:
+        raise PbxError(f"Negative shard metadata in {label}")
+    if data_offset + offset_i + comp_i > max_file_bytes:
+        raise PbxError(
+            f"Shard byte range [{data_offset + offset_i}, {data_offset + offset_i + comp_i}) "
+            f"exceeds available file length {max_file_bytes} in {label}"
+        )
+    if codec == CODEC_NONE:
+        if raw_i != comp_i:
+            raise PbxError(f"Uncompressed raw_size {raw_i} != comp_size {comp_i} in {label}")
+    elif codec == CODEC_DEFLATE:
+        if raw_i > max(1024, comp_i * 1032):
+            raise PbxError(f"Deflate raw_size {raw_i} exceeds RFC 1951 bound for {comp_i} bytes in {label}")
+    elif codec == CODEC_ZSTD:
+        # RFC 8878 RLE block ceiling is 32768:1 (supports sparse all-zero >=20k-row shards).
+        if raw_i > max(1024, comp_i * 32768):
+            raise PbxError(f"Zstd raw_size {raw_i} exceeds RFC 8878 RLE bound for {comp_i} bytes in {label}")
+    else:
+        raise PbxError(f"Unsupported .pbx codec {codec} in {label}")
+    if 4 * rows + nnz * (width + 1) > raw_i:
+        raise PbxError(f"Declared nnz={nnz} exceeds shard raw_size={raw_i} in {label}")
+
+
 def _decode_shard(
     raw: bytes, rows: int, nnz: int, width: int, lut: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -155,6 +208,7 @@ class _FileSource:
     def __init__(self, path: str | os.PathLike[str]):
         self.path = os.fspath(path)
         self._fh = open(self.path, "rb")
+        self.size_bytes = int(os.fstat(self._fh.fileno()).st_size)
 
     def read(self, offset: int, length: int) -> bytes:
         self._fh.seek(offset)
@@ -169,6 +223,7 @@ class _HttpRangeSource:
     def __init__(self, url: str, timeout: float = 60.0):
         self.url = url
         self.timeout = timeout
+        self.size_bytes: int | None = None
 
     def read(self, offset: int, length: int) -> bytes:
         if length <= 0:
@@ -203,6 +258,8 @@ class PbxReader:
                 raise PbxError(f"Unsupported PBX version {self.version} (expected {VERSION})")
             dir_offset, dir_length, dir_raw, dir_crc = int(h[6]), int(h[7]), int(h[8]), int(h[9])
             self.data_offset, self.file_length, self.front_length = int(h[10]), int(h[11]), int(h[12])
+            _disk_sz = getattr(self._source, 'size_bytes', None)
+            self._max_file_bytes = min(self.file_length, int(_disk_sz)) if _disk_sz is not None else self.file_length
             packed = self._fetch(dir_offset, dir_length)
             if (zlib.crc32(packed) & 0xFFFFFFFF) != dir_crc:
                 raise PbxError("PBX directory CRC-32 mismatch")
@@ -285,21 +342,38 @@ class PbxReader:
             return cats[arr]
         return arr
 
+    def _validate_shard_table(self, t: dict[str, Any], expected_n: int, kind: str) -> tuple[list, int, int, int]:
+        starts = t["start"]
+        width = int(t["index_width"])
+        codec = int(t["codec"])
+        if not starts or int(starts[0]) != 0 or int(starts[-1]) != expected_n:
+            raise PbxError(f"Malformed {kind} starts table")
+        n_shards = len(starts) - 1
+        for key in ("values", "raw", "size", "offset", "crc"):
+            if len(t.get(key, ())) < n_shards:
+                raise PbxError(f"Truncated {kind} metadata array '{key}'")
+        total_nnz = 0
+        for i in range(n_shards):
+            a, b = int(starts[i]), int(starts[i + 1])
+            if b < a:
+                raise PbxError(f"Non-monotonic {kind} {i}: {a}..{b}")
+            nnz_i = int(t["values"][i])
+            _check_shard_bounds(
+                b - a, nnz_i, width, int(t["raw"][i]), int(t["size"][i]),
+                int(t["offset"][i]), self.data_offset, self._max_file_bytes, codec, f"{kind} {i}"
+            )
+            total_nnz += nnz_i
+        return starts, width, codec, total_nnz
+
     def iter_cell_chunks(self) -> Iterator[tuple[int, int, np.ndarray, np.ndarray, np.ndarray]]:
         """Yield `(row_start, row_end, indptr, indices, data)` CSR chunks over cells."""
         c = self.directory.get("counts")
         if not c or "cells" not in c:
             return
         t = c["cells"]
-        starts = t["start"]
-        width = int(t["index_width"])
-        codec = int(t["codec"])
-        if not starts or int(starts[0]) != 0 or int(starts[-1]) != self.n_cells:
-            raise PbxError("Malformed cell-chunk starts table")
+        starts, width, codec, _ = self._validate_shard_table(t, self.n_cells, "cell chunk")
         for i in range(len(starts) - 1):
             a, b = int(starts[i]), int(starts[i + 1])
-            if b < a:
-                raise PbxError(f"Non-monotonic cell chunk {i}: {a}..{b}")
             packed = self._fetch(self.data_offset + int(t["offset"][i]), int(t["size"][i]))
             if (zlib.crc32(packed) & 0xFFFFFFFF) != int(t["crc"][i]):
                 raise PbxError(f"CRC-32 mismatch on cell chunk {i}")
@@ -327,8 +401,7 @@ class PbxReader:
             and (int(t_cells["codec"]) != CODEC_ZSTD or _has_zstd())
         )
         if can_use_cells:
-            starts = t_cells["start"]
-            total_nnz = int(sum(int(v) for v in t_cells["values"]))
+            _, _, _, total_nnz = self._validate_shard_table(t_cells, self.n_cells, "cell chunk")
             indptr = np.empty(self.n_cells + 1, dtype=np.int64)
             indptr[0] = 0
             indices = np.empty(total_nnz, dtype=np.int32)
@@ -344,21 +417,14 @@ class PbxReader:
 
         # Pure-stdlib fallback via deflate-raw gene shards (zero external dependencies)
         t_genes = c["genes"]
-        starts = t_genes["start"]
-        width = int(t_genes["index_width"])
-        codec = int(t_genes["codec"])
-        total_nnz = int(sum(int(v) for v in t_genes["values"]))
+        starts, width, codec, total_nnz = self._validate_shard_table(t_genes, self.n_genes, "gene shard")
         g_indptr = np.empty(self.n_genes + 1, dtype=np.int64)
         g_indptr[0] = 0
         g_indices = np.empty(total_nnz, dtype=np.int32)
         g_data = np.empty(total_nnz, dtype=np.float32)
         pos = 0
-        if not starts or int(starts[0]) != 0 or int(starts[-1]) != self.n_genes:
-            raise PbxError("Malformed gene-shard starts table")
         for i in range(len(starts) - 1):
             a, b = int(starts[i]), int(starts[i + 1])
-            if b < a:
-                raise PbxError(f"Non-monotonic gene shard {i}: {a}..{b}")
             packed = self._fetch(self.data_offset + int(t_genes["offset"][i]), int(t_genes["size"][i]))
             if (zlib.crc32(packed) & 0xFFFFFFFF) != int(t_genes["crc"][i]):
                 raise PbxError(f"CRC-32 mismatch on gene shard {i}")
@@ -424,15 +490,9 @@ class PbxReader:
         if not c or "genes" not in c:
             return
         t_genes = c["genes"]
-        starts = t_genes["start"]
-        width = int(t_genes["index_width"])
-        codec = int(t_genes["codec"])
-        if not starts or int(starts[0]) != 0 or int(starts[-1]) != self.n_genes:
-            raise PbxError("Malformed gene-shard starts table")
+        starts, width, codec, _ = self._validate_shard_table(t_genes, self.n_genes, "gene shard")
         for i in range(len(starts) - 1):
             a, b = int(starts[i]), int(starts[i + 1])
-            if b < a:
-                raise PbxError(f"Non-monotonic gene shard {i}: {a}..{b}")
             packed = self._fetch(self.data_offset + int(t_genes["offset"][i]), int(t_genes["size"][i]))
             if (zlib.crc32(packed) & 0xFFFFFFFF) != int(t_genes["crc"][i]):
                 raise PbxError(f"CRC-32 mismatch on gene shard {i}")

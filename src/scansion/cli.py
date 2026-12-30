@@ -20,27 +20,33 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("predict", help="Predict genes from genomic FASTA with optional RNA/protein evidence.")
-    p.add_argument("genome", type=Path, help="Input genome FASTA file.")
+    p.add_argument("genome", type=Path, help="Input genome FASTA file (plain or .gz; RepeatMasker/EDTA soft-masking respected).")
     p.add_argument("-o", "--output", type=Path, required=True, help="Output GFF3 file path.")
-    p.add_argument("--gtf", type=Path, default=None, help="Optional output GTF file path.")
+    p.add_argument("--gtf", type=Path, default=None, help="Optional GTF2.2 output file path.")
     p.add_argument("--faa", type=Path, default=None, help="Optional translated protein FASTA (.faa).")
+    p.add_argument("--cds", type=Path, default=None, help="Optional spliced nucleotide CDS FASTA (.fna).")
     p.add_argument("--rna", type=Path, default=None, help="Optional RNA-seq GTF/GFF3 (e.g. WEFT) or junction TSV.")
     p.add_argument("--proteins", type=Path, default=None, help="Optional protein hits (PARALLAX BLAST6 TSV or spliced GFF3).")
     p.add_argument("--pbx", default=None, help="Optional local .pbx file or HTTP(S) URL to attach single-cell expression attributes post-hoc.")
+    p.add_argument("--tmp-dir", type=Path, default=None, help="Directory for temporary working files (defaults to $TMPDIR; avoids /tmp blowout on large genomes).")
+    p.add_argument("--quiet", action="store_true", help="Suppress live progress lines on stderr.")
     p.add_argument("--fdr", type=float, default=0.05, help="Target-decoy spatial FDR cutoff applied strictly to final calls (default: 0.05; universal plan calibration uses fixed reference 0.05 so G(q1) <= G(q2) nests cleanly).")
-    p.add_argument("-t", "--threads", type=int, default=0, help="OpenMP threads (default: all available cores).")
+    p.add_argument("-t", "--threads", type=int, default=0, help="CPU threads (default: all available cores; scales smoothly to 64-128 cores).")
     p.add_argument("--gcode", default="auto", help="Genetic code table: auto (default), 1, 4, 6, or 11.")
     p.add_argument("--no-partial", action="store_true", help="Disable open partial-ORF calls at contig boundaries.")
     p.add_argument("--model", choices=("universal", "ab-initio"), default="universal",
-                   help="Prediction model: universal (default, bundled 2.31 MB folded INT8 ONNX on CPU, automatic CUDA FP16 when onnxruntime-gpu is installed) or ab-initio (temporary training-free fallback for genetic code 6 or fast zero-neural runs).")
+                   help="Prediction model: universal (default, bundled 2.31 MB folded INT8 ONNX on CPU, automatic CUDA FP16 when onnxruntime-gpu is installed) or ab-initio (fast training-free statistical fallback).")
     p.add_argument("--diag-json", type=Path, default=None, help="Optional path to write diagnostic summary JSON.")
-    pv = sub.add_parser("verify-merkle", help="Verify SCANSION GFF3 Merkle provenance headers (<5 ms).")
+
+    pv = sub.add_parser("verify-merkle", help="Verify SCANSION GFF3 Merkle provenance headers.")
     pv.add_argument("gff3", type=Path, help="Annotated GFF3 file with ##scansion-*-merkle headers.")
     pv.add_argument("--fasta", type=Path, default=None, help="Optional genome FASTA to verify fasta-merkle root.")
 
     pp = sub.add_parser("annotate-pbx", help="Attach .pbx single-cell expression support to an existing SCANSION GFF3.")
     pp.add_argument("gff3", type=Path, help="Input SCANSION GFF3 file.")
     pp.add_argument("--pbx", required=True, help="Local .pbx file path or HTTP(S) .pbx URL.")
+    pp.add_argument("--gene-id-map", type=Path, default=None, help="Optional 2-column TSV mapping predicted gene IDs to .pbx gene symbols/IDs.")
+    pp.add_argument("--reference-gff", type=Path, default=None, help="Optional reference GFF3/GTF to map predicted genes to reference symbols by coordinate overlap.")
     pp.add_argument("-o", "--output", type=Path, default=None, help="Optional output GFF3 path with pbx_* attributes.")
     return parser
 
@@ -54,8 +60,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(vr.__dict__, indent=2))
         return 0 if vr.ok else 1
     if args.command == "annotate-pbx":
-        from .pbx import annotate_with_pbx
-        pr = annotate_with_pbx(args.gff3, args.pbx, output_gff3=args.output)
+        from .pbx import annotate_with_pbx, load_gene_id_map_tsv
+        gmap = load_gene_id_map_tsv(args.gene_id_map) if args.gene_id_map is not None else None
+        pr = annotate_with_pbx(
+            args.gff3,
+            args.pbx,
+            gene_id_map=gmap,
+            reference_gff=args.reference_gff,
+            output_gff3=args.output,
+        )
         print(json.dumps({
             "source": pr.source, "n_cells": pr.n_cells, "n_genes": pr.n_genes,
             "n_predicted": pr.n_predicted, "n_matched": pr.n_matched, "n_expressed": pr.n_expressed,
@@ -65,18 +78,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "predict":
         try:
             res = annotate(
-            args.genome,
-            args.output,
-            rna=args.rna,
-            proteins=args.proteins,
-            pbx=args.pbx,
-            output_gtf=args.gtf,
-            output_proteins=args.faa,
-            fdr=args.fdr,
-            threads=args.threads,
-            allow_partial=not args.no_partial,
-            genetic_code=args.gcode,
-            model=args.model,
+                args.genome,
+                args.output,
+                rna=args.rna,
+                proteins=args.proteins,
+                pbx=args.pbx,
+                output_gtf=args.gtf,
+                output_proteins=args.faa,
+                output_cds=args.cds,
+                tmp_dir=args.tmp_dir,
+                quiet=args.quiet,
+                fdr=args.fdr,
+                threads=args.threads,
+                allow_partial=not args.no_partial,
+                genetic_code=args.gcode,
+                model=args.model,
             )
         except ValueError as exc:
             print(f"[SCANSION] Error: {exc}", file=sys.stderr)
@@ -87,12 +103,13 @@ def main(argv: list[str] | None = None) -> int:
             if res.universal_diagnostics:
                 out_d.update(res.universal_diagnostics)
             args.diag_json.write_text(json.dumps(out_d, indent=2), encoding="utf-8")
-        print(
-            f"[SCANSION] {d.n_genes_final} genes predicted on {d.total_bp:,} bp "
-            f"(GC={100.0*d.mean_gc:.1f}%, splicing={'ON' if d.splicing_enabled else 'OFF'}, "
-            f"RBS={'ON' if d.rbs_enabled else 'OFF'}, wall={d.wall_sec:.2f}s) -> {args.output}",
-            file=sys.stderr,
-        )
+        if not args.quiet:
+            print(
+                f"[SCANSION] {d.n_genes_final} genes predicted on {d.total_bp:,} bp "
+                f"(GC={100.0*d.mean_gc:.1f}%, splicing={'ON' if d.splicing_enabled else 'OFF'}, "
+                f"RBS={'ON' if d.rbs_enabled else 'OFF'}, wall={d.wall_sec:.2f}s) -> {args.output}",
+                file=sys.stderr,
+            )
         return 0
     return 1
 

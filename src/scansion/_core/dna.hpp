@@ -19,6 +19,10 @@ inline uint8_t encode_base(char c) noexcept {
     }
 }
 
+inline bool is_softmasked_base(char c) noexcept {
+    return c == 'a' || c == 'c' || c == 'g' || c == 't' || c == 'u';
+}
+
 inline uint8_t comp_base(uint8_t b) noexcept {
     return (b < 4) ? static_cast<uint8_t>(3u - b) : 4u;
 }

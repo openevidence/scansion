@@ -354,3 +354,177 @@ def test_pbx_hardening_oob_cells_zstd_http_case_and_gff_escaping(tmp_path: Path,
     )
     with pytest.raises(PbxError, match="Malformed gene shard"):
         pbx_mod.load_pbx_expression(bad_sz_p)
+
+
+def test_pbx_reannotation_strips_stale_attributes_from_unmatched_genes(tmp_path: Path):
+    """Re-annotating a GFF3 with a second .pbx atlas strips stale pbx_* keys from genes absent in atlas 2."""
+    from scansion.pbx import annotate_with_pbx
+
+    clean_gff = tmp_path / "clean.gff3"
+    clean_gff.write_text(
+        "##gff-version 3\n"
+        "chr1\tSCANSION\tgene\t101\t900\t50.0\t+\t.\tID=gA;Name=GeneA\n"
+        "chr1\tSCANSION\tgene\t1201\t2000\t40.0\t+\t.\tID=gB;Name=GeneB\n",
+        encoding="utf-8",
+    )
+    a1 = tmp_path / "atlas1.pbx"
+    a2 = tmp_path / "atlas2.pbx"
+    _write_synthetic_pbx(a1, ["gA", "gB"], ["GeneA", "GeneB"], np.array([[2, 3, 1, 0], [0, 0, 0, 0]], dtype=np.float32).T)
+    _write_synthetic_pbx(a2, ["gB"], ["GeneB"], np.array([[1]], dtype=np.float32))
+
+    gff_after_1 = tmp_path / "after1.gff3"
+    gff_after_2 = tmp_path / "after2.gff3"
+    gff_direct_2 = tmp_path / "direct2.gff3"
+
+    annotate_with_pbx(clean_gff, a1, output_gff3=gff_after_1)
+    assert "pbx_gene=GeneA;" in gff_after_1.read_text(encoding="utf-8")
+
+    annotate_with_pbx(gff_after_1, a2, output_gff3=gff_after_2)
+    annotate_with_pbx(clean_gff, a2, output_gff3=gff_direct_2)
+
+    txt2 = gff_after_2.read_text(encoding="utf-8")
+    row_a = [ln for ln in txt2.splitlines() if "ID=gA" in ln][0]
+    row_b = [ln for ln in txt2.splitlines() if "ID=gB" in ln][0]
+    for k in ("pbx_gene=", "pbx_counts=", "pbx_cells=", "pbx_frac="):
+        assert k not in row_a, f"Stale {k} leaked onto unmatched gene A: {row_a}"
+    assert "pbx_cells=1;pbx_frac=1.000000" in row_b
+    assert txt2 == gff_direct_2.read_text(encoding="utf-8")
+
+
+def test_pbx_prealloc_dos_all_four_bypasses_and_inmemory_ref_gff(tmp_path: Path, monkeypatch):
+    """Reject forged size, CODEC_NONE inflation, invalid index_width, and forged cell chunks BEFORE np.empty."""
+    import json, zlib
+    from scansion._pbx import CODEC_NONE, HEADER, HEADER_LENGTH, PbxError, PbxReader
+    from scansion.api import GenePrediction
+    from scansion.pbx import annotate_with_pbx
+
+    base_pbx = tmp_path / "base.pbx"
+    _write_synthetic_pbx(base_pbx, ["g1", "g2"], ["ACTB", "GAPDH"], np.array([[3.0, 0.0], [1.0, 5.0]], dtype=np.float32))
+
+    def _tamper(mut_fn, out_name: str) -> Path:
+        raw = bytearray(base_pbx.read_bytes())
+        hdr = list(HEADER.unpack(raw[:HEADER_LENGTH]))
+        dir_off, dir_len = int(hdr[6]), int(hdr[7])
+        data_off = int(hdr[10])
+        d = json.loads(zlib.decompress(raw[dir_off : dir_off + dir_len], -15).decode("utf-8"))
+        mut_fn(d)
+        dir_json = json.dumps(d).encode("utf-8")
+        co = zlib.compressobj(9, zlib.DEFLATED, -15)
+        new_dir = co.compress(dir_json) + co.flush()
+        tail_data = bytes(raw[data_off:])
+        new_data_off = dir_off + len(new_dir)
+        hdr[7] = len(new_dir)
+        hdr[8] = len(dir_json)
+        hdr[9] = zlib.crc32(new_dir) & 0xFFFFFFFF
+        hdr[10] = new_data_off
+        hdr[11] = new_data_off + len(tail_data)
+        hdr[12] = new_data_off
+        hdr_no_crc = HEADER.pack(*hdr[:-1], 0)[:-4]
+        hdr[13] = zlib.crc32(hdr_no_crc) & 0xFFFFFFFF
+        p = tmp_path / out_name
+        p.write_bytes(HEADER.pack(*hdr) + bytes(raw[HEADER_LENGTH:dir_off]) + new_dir + tail_data)
+        return p
+
+    orig_empty = np.empty
+    huge_allocs = []
+    def _spy_empty(shape, *args, **kwargs):
+        sz = int(shape) if isinstance(shape, (int, np.integer)) else int(np.prod(shape))
+        if sz >= 10**6:
+            huge_allocs.append(sz)
+        return orig_empty(shape, *args, **kwargs)
+    monkeypatch.setattr(np, "empty", _spy_empty)
+    import sys, types
+    if "scipy" not in sys.modules:
+        try:
+            import scipy.sparse  # noqa: F401
+        except ImportError:
+            sp_mod = types.ModuleType("scipy")
+            sps_mod = types.ModuleType("scipy.sparse")
+            sps_mod.csr_matrix = lambda *a, **k: (a, k)
+            sps_mod.csc_matrix = lambda *a, **k: type("_C", (), {"tocsr": lambda self: (a, k)})()
+            sp_mod.sparse = sps_mod
+            monkeypatch.setitem(sys.modules, "scipy", sp_mod)
+            monkeypatch.setitem(sys.modules, "scipy.sparse", sps_mod)
+
+    # Bypass A: forged gene shard compressed size[0] = 10**8 (larger than file)
+    pa = _tamper(lambda d: d["counts"]["genes"].update({"size": [10**8], "raw": [10**9], "values": [10**8]}), "byp_a.pbx")
+    with PbxReader(pa) as r:
+        with pytest.raises(PbxError):
+            r.read_counts_csr(force_gene_fallback=True)
+        with pytest.raises(PbxError):
+            list(r.iter_gene_shards())
+
+    # Bypass B: CODEC_NONE with raw_size >> comp_size
+    pb = _tamper(lambda d: d["counts"]["genes"].update({"codec": CODEC_NONE, "raw": [10**8], "values": [10**7]}), "byp_b.pbx")
+    with PbxReader(pb) as r:
+        with pytest.raises(PbxError):
+            r.read_counts_csr(force_gene_fallback=True)
+
+    # Bypass C: negative/invalid index_width = -1
+    pc = _tamper(lambda d: d["counts"]["genes"].update({"index_width": -1, "values": [10**7]}), "byp_c.pbx")
+    with PbxReader(pc) as r:
+        with pytest.raises(PbxError):
+            r.read_counts_csr(force_gene_fallback=True)
+
+    # Bypass D: forged cells chunk size[0] = 10**8 & values[0] = 10**7
+    def _mut_cells(d):
+        if "cells" not in d["counts"]:
+            d["counts"]["cells"] = dict(d["counts"]["genes"])
+            d["counts"]["cells"]["start"] = [0, 2]
+        d["counts"]["cells"]["codec"] = CODEC_NONE
+        d["counts"]["cells"]["size"] = [10**8]
+        d["counts"]["cells"]["raw"] = [10**8]
+        d["counts"]["cells"]["values"] = [10**7]
+    pd = _tamper(_mut_cells, "byp_d.pbx")
+    with PbxReader(pd) as r:
+        with pytest.raises(PbxError):
+            r.read_counts_csr()
+    assert huge_allocs == [], f"np.empty attempted huge allocation before PbxError: {huge_allocs}"
+
+    # In-memory GenePrediction list with reference_gff (gff3_path=None) maps cleanly!
+    ref_gff = tmp_path / "ref_mem.gff3"
+    ref_gff.write_text("##gff-version 3\nchr1\tRefSeq\tgene\t100\t900\t.\t+\t.\tID=r1;Name=ACTB\n", encoding="utf-8")
+    preds = [GenePrediction(gene_id="scansion_g1", chrom="chr1", strand="+", exons=[(120, 880)], score=50.0)]
+    pr = annotate_with_pbx(preds, base_pbx, reference_gff=ref_gff)
+    assert pr.n_matched == 1 and pr.matched_genes["scansion_g1"]["pbx_gene"] == "ACTB"
+
+
+def test_pbx_refseq_gene_priority_over_nm_mrna_and_zstd_rle_and_truncated_deflate(tmp_path: Path):
+    """RefSeq gene/gene_name beats NM_* mRNA Name; Zstd 32768x RLE valid; truncated deflate raises PbxError."""
+    import zlib
+    from scansion._pbx import CODEC_DEFLATE, CODEC_ZSTD, PbxError, _check_shard_bounds, _decompress
+    from scansion.pbx import map_genes_by_reference_gff
+
+    ref = tmp_path / "refseq.gff3"
+    ref.write_text(
+        "##gff-version 3\n"
+        "chr19\tBestRefSeq\tmRNA\t1000\t5000\t.\t+\t.\tID=rna-NM_001005240.1;Parent=gene-OR4F17;Name=NM_001005240.1;gene=OR4F17\n"
+        "chr19\tBestRefSeq\tgene\t1000\t5000\t.\t+\t.\tID=gene-OR4F17;Name=OR4F17;gene=OR4F17\n"
+        "chr19\tBestRefSeq\tmRNA\t10000\t15000\t.\t-\t.\tID=rna-NM_002819.5;Parent=gene-PTBP1;Name=NM_002819.5;gene=PTBP1\n"
+        "chr19\tBestRefSeq\tgene\t10000\t15000\t.\t-\t.\tID=gene-PTBP1;Name=PTBP1;gene=PTBP1\n"
+        "chr19\tBestRefSeq\tmRNA\t20000\t26000\t.\t+\t.\tID=rna-NM_000546.6;Name=NM_000546.6;gene=TP53\n",
+        encoding="utf-8",
+    )
+    pred = tmp_path / "pred.gff3"
+    pred.write_text(
+        "##gff-version 3\n"
+        "chr19\tSCANSION\tgene\t1050\t4950\t.\t+\t.\tID=scansion_g1\n"
+        "chr19\tSCANSION\tgene\t10000\t15000\t.\t-\t.\tID=scansion_g2\n"
+        "chr19\tSCANSION\tgene\t20100\t25900\t.\t+\t.\tID=scansion_g3\n",
+        encoding="utf-8",
+    )
+    mp = map_genes_by_reference_gff(pred, ref)
+    assert mp == {"scansion_g1": "OR4F17", "scansion_g2": "PTBP1", "scansion_g3": "TP53"}, mp
+
+    _check_shard_bounds(rows=30_000, nnz=0, width=2, raw_i=120_000, comp_i=20, offset_i=0,
+                        data_offset=64, max_file_bytes=1024, codec=CODEC_ZSTD, label="sparse_zstd")
+    with pytest.raises(PbxError):
+        _check_shard_bounds(rows=100, nnz=0, width=2, raw_i=20 * 32768 + 1, comp_i=20, offset_i=0,
+                            data_offset=64, max_file_bytes=1024, codec=CODEC_ZSTD, label="bomb_zstd")
+
+    co = zlib.compressobj(level=6, wbits=-15)
+    raw = b"ACGT" * 500
+    full_z = co.compress(raw) + co.flush()
+    trunc_z = full_z[:-4]
+    with pytest.raises(PbxError):
+        _decompress(trunc_z, CODEC_DEFLATE, len(raw))

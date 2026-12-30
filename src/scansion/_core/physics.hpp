@@ -844,31 +844,59 @@ struct AdaptiveRepeatCounter {
         hits.reserve(L / 16 + 64);
         hh2.reserve(L / 16 + 64);
         hcf.reserve(L / 16 + 64);
-        uint64_t fwd = 0, rev = 0;
-        int valid = 0, gc_win = 0;
-        for (size_t i = 0; i < L; ++i) {
-            uint8_t b = seq[i];
-            if (b >= 4) { valid = 0; fwd = 0; rev = 0; gc_win = 0; continue; }
-            if (valid >= k) {
-                uint8_t old_b = seq[i - size_t(k)];
-                if (old_b == 1 || old_b == 2) --gc_win;
-            }
-            if (b == 1 || b == 2) ++gc_win;
-            fwd = ((fwd << 2) | uint64_t(b)) & k_mask;
-            rev = (rev >> 2) | (uint64_t(3u - b) << shift_rev);
-            if (++valid >= k) {
-                uint64_t can = (fwd < rev) ? fwd : rev;
-                uint8_t cnt = query_count(can);
-                const uint8_t thr_w = uint8_t(thr_by_gc[gc_win]);
-                if (cnt >= thr_w) {
-                    hits.push_back(uint32_t(i - half_k));
-                    float h2 = dinuc_entropy_norm(can, k);
-                    // Pack 4-bit dinucleotide entropy h2 (bits 1..4) and 3-bit continuous logarithmic
-                    // copy-number excess copy_f = min(1, log(cnt/thr_w)/log(3.5)) (bits 5..7) in 1 B/bp.
-                    float cf = float(std::min(1.0, std::log(double(cnt) / double(std::max<int>(1, thr_w))) / std::log(3.5)));
-                    hh2.push_back(uint8_t(std::clamp(int(std::lround(h2 * 15.0f)), 0, 15)));
-                    hcf.push_back(uint8_t(std::clamp(int(std::lround(cf * 7.0f)), 0, 7)));
+        auto scan_range = [&](size_t core_lo, size_t core_hi,
+                              std::vector<uint32_t>& out_h, std::vector<uint8_t>& out_h2, std::vector<uint8_t>& out_cf) {
+            const size_t start_i = (core_lo >= size_t(k - 1)) ? (core_lo - size_t(k - 1)) : 0;
+            uint64_t fwd = 0, rev = 0;
+            int valid = 0, gc_win = 0;
+            for (size_t i = start_i; i < core_hi; ++i) {
+                uint8_t b = seq[i];
+                if (b >= 4) { valid = 0; fwd = 0; rev = 0; gc_win = 0; continue; }
+                if (valid >= k) {
+                    uint8_t old_b = seq[i - size_t(k)];
+                    if (old_b == 1 || old_b == 2) --gc_win;
                 }
+                if (b == 1 || b == 2) ++gc_win;
+                fwd = ((fwd << 2) | uint64_t(b)) & k_mask;
+                rev = (rev >> 2) | (uint64_t(3u - b) << shift_rev);
+                if (++valid >= k && i >= core_lo) {
+                    uint64_t can = (fwd < rev) ? fwd : rev;
+                    uint8_t cnt = query_count(can);
+                    const uint8_t thr_w = uint8_t(thr_by_gc[gc_win]);
+                    if (cnt >= thr_w) {
+                        out_h.push_back(uint32_t(i - half_k));
+                        float h2 = dinuc_entropy_norm(can, k);
+                        // Pack 4-bit dinucleotide entropy h2 (bits 1..4) and 3-bit continuous logarithmic
+                        // copy-number excess copy_f = min(1, log(cnt/thr_w)/log(3.5)) (bits 5..7) in 1 B/bp.
+                        float cf = float(std::min(1.0, std::log(double(cnt) / double(std::max<int>(1, thr_w))) / std::log(3.5)));
+                        out_h2.push_back(uint8_t(std::clamp(int(std::lround(h2 * 15.0f)), 0, 15)));
+                        out_cf.push_back(uint8_t(std::clamp(int(std::lround(cf * 7.0f)), 0, 7)));
+                    }
+                }
+            }
+        };
+        constexpr size_t RCHUNK = 2097152; // 2 Mb chunks -> 1t==Nt deterministic intra-contig scaling!
+        if (L < 2 * RCHUNK) {
+            scan_range(0, L, hits, hh2, hcf);
+        } else {
+            const size_t nc = (L + RCHUNK - 1) / RCHUNK;
+            std::vector<std::vector<uint32_t>> ch_h(nc);
+            std::vector<std::vector<uint8_t>> ch_h2(nc), ch_cf(nc);
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic, 1)
+#endif
+            for (size_t ci = 0; ci < nc; ++ci) {
+                const size_t lo = ci * RCHUNK;
+                const size_t hi = std::min(L, lo + RCHUNK);
+                scan_range(lo, hi, ch_h[ci], ch_h2[ci], ch_cf[ci]);
+            }
+            size_t tot = 0;
+            for (size_t ci = 0; ci < nc; ++ci) tot += ch_h[ci].size();
+            hits.reserve(tot); hh2.reserve(tot); hcf.reserve(tot);
+            for (size_t ci = 0; ci < nc; ++ci) {
+                hits.insert(hits.end(), ch_h[ci].begin(), ch_h[ci].end());
+                hh2.insert(hh2.end(), ch_h2[ci].begin(), ch_h2[ci].end());
+                hcf.insert(hcf.end(), ch_cf[ci].begin(), ch_cf[ci].end());
             }
         }
         const uint32_t bridge_gap = uint32_t(std::max<size_t>(36, 8 * sample_stride));

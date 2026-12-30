@@ -20,6 +20,7 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
     std::vector<ContigInput> out;
     std::unordered_set<std::string> seen_names;
     std::string line, cur_name, cur_seq;
+    bool file_has_upper = false;
     auto flush_contig = [&]() {
         if (cur_name.empty()) return;
         std::string uname = cur_name;
@@ -34,6 +35,18 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
         ContigInput c;
         c.name = uname;
         c.seq = encode_seq(cur_seq);
+        bool has_soft = false;
+        for (char ch : cur_seq) {
+            if (is_softmasked_base(ch)) has_soft = true;
+            else if (ch == 'A' || ch == 'C' || ch == 'G' || ch == 'T' || ch == 'U') file_has_upper = true;
+            if (has_soft && file_has_upper) break;
+        }
+        if (has_soft) {
+            c.softmask_bits.assign((cur_seq.size() + 7) / 8, 0);
+            for (size_t p = 0; p < cur_seq.size(); ++p) {
+                if (is_softmasked_base(cur_seq[p])) c.softmask_bits[p >> 3] |= uint8_t(1u << (p & 7));
+            }
+        }
         cur_seq.clear();
         cur_seq.shrink_to_fit();
         out.push_back(std::move(c));
@@ -80,6 +93,9 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
     if (in.bad()) throw std::runtime_error("Error reading FASTA: " + path);
     if (!line.empty()) process_line();
     flush_contig();
+    if (!file_has_upper) {
+        for (auto& c : out) c.softmask_bits.clear();
+    }
     return out;
 }
 
@@ -453,10 +469,20 @@ static void load_protein_evidence(const std::string& path, std::vector<ContigInp
     }
 }
 
-static void write_gff3(const std::string& path, const std::vector<PredictedGene>& genes, int gcode_id = 1) {
+static void write_gff3(
+    const std::string& path,
+    const std::vector<PredictedGene>& genes,
+    const std::vector<ContigInput>& contigs,
+    int gcode_id = 1
+) {
     std::ofstream out(path);
     if (!out) throw std::runtime_error("Cannot open output GFF3: " + path);
     out << "##gff-version 3\n";
+    for (const auto& c : contigs) {
+        if (!c.seq.empty()) {
+            out << "##sequence-region " << c.name << " 1 " << c.seq.size() << "\n";
+        }
+    }
     out << "# SCANSION zero-retrain gene predictions\n";
     out << "##scansion-genetic-code " << gcode_id << "\n";
     for (size_t i = 0; i < genes.size(); ++i) {
@@ -468,7 +494,11 @@ static void write_gff3(const std::string& path, const std::vector<PredictedGene>
         std::string tid = gid + ".t1";
         std::string ptag;
         if (g.partial_5p || g.partial_3p) {
-            ptag = std::string(";partial=") + (g.partial_5p ? "1" : "0") + (g.partial_3p ? "1" : "0");
+            ptag = ";partial=true";
+            const bool open_left  = (g.strand == '+') ? g.partial_5p : g.partial_3p;
+            const bool open_right = (g.strand == '+') ? g.partial_3p : g.partial_5p;
+            if (open_left)  ptag += ";start_range=.," + std::to_string(gs);
+            if (open_right) ptag += ";end_range=" + std::to_string(ge) + ",.";
         }
         out << g.chrom << "\tSCANSION\tgene\t" << gs << "\t" << ge << "\t"
             << std::fixed << std::setprecision(2) << g.score_nats << "\t" << g.strand << "\t.\t"
@@ -497,7 +527,7 @@ static void write_gff3(const std::string& path, const std::vector<PredictedGene>
                 << "ID=" << tid << ".exon" << (k + 1) << ";Parent=" << tid << "\n";
             out << g.chrom << "\tSCANSION\tCDS\t" << (g.exons[k].first + 1) << "\t" << g.exons[k].second << "\t"
                 << std::fixed << std::setprecision(2) << g.score_nats << "\t" << g.strand << "\t" << phases[k] << "\t"
-                << "ID=" << tid << ".cds" << (k + 1) << ";Parent=" << tid << "\n";
+                << "ID=" << tid << ".cds;Parent=" << tid << "\n";
         }
     }
 }
@@ -548,7 +578,7 @@ int main(int argc, char** argv) {
         if (!prot_path.empty()) load_protein_evidence(prot_path, contigs);
 
         auto res = run_scansion(contigs, cfg);
-        write_gff3(out_path, res.genes, res.diag.genetic_code);
+        write_gff3(out_path, res.genes, contigs, res.diag.genetic_code);
 
         const auto& d = res.diag;
         std::cerr << "[SCANSION] bp=" << d.total_bp

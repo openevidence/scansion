@@ -71,7 +71,7 @@ def compute_fasta_merkle(fasta_path: str | Path) -> str:
 
 def _ann_merkle_tuples(recs: Sequence[Tuple[str, str, Tuple[Tuple[int, int], ...]]]) -> str:
     return merkle_root([
-        hashlib.sha256(b"SCANSION_GENE_V1\x00" + f"{ch}\t{st}\t{','.join(f'{s}-{e}' for s, e in exs)}".encode()).digest()
+        hashlib.sha256(b"SCANSION_GENE_V1\x00" + f"{ch}\t{st}\t{','.join(f'{s}-{e}' for s, e in exs)}".encode("utf-8", errors="surrogateescape")).digest()
         for ch, st, exs in sorted(recs)
     ])
 
@@ -86,17 +86,17 @@ def compute_provenance_root(fasta_merkle: str, annotation_merkle: str, model_sha
 
 def stamp_gff3_provenance(gff3_path: str | Path, *, fasta_merkle: str, annotation_merkle: str, provenance_root: str, model_sha256: str, version: str) -> None:
     p = Path(gff3_path)
-    lines = [ln for ln in p.read_text(encoding="utf-8").splitlines(keepends=True) if not ln.startswith("##scansion-")]
+    lines = [ln for ln in p.read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True) if not ln.startswith("##scansion-")]
     hdr = [f"##scansion-version {version}\n", f"##scansion-fasta-merkle {fasta_merkle}\n",
            f"##scansion-annotation-merkle {annotation_merkle}\n", f"##scansion-provenance-root {provenance_root}\n",
            f"##scansion-model-sha256 {model_sha256}\n"]
     out = ([lines[0], *hdr, *lines[1:]] if (lines and lines[0].startswith("##gff-version")) else ["##gff-version 3\n", *hdr, *lines])
-    p.write_text("".join(out), encoding="utf-8")
+    p.write_text("".join(out), encoding="utf-8", errors="surrogateescape")
 
 
 def verify_provenance(gff3_path: str | Path, fasta_path: Optional[str | Path] = None) -> ProvenanceCheckResult:
     hdrs: Dict[str, str] = {}; cds_by_p: Dict[str, Tuple[str, str, List[Tuple[int, int]]]] = {}
-    with open(gff3_path, "r", encoding="utf-8") as fh:
+    with open(gff3_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
         for ln in fh:
             if ln.startswith("##scansion-"):
                 kv = ln.strip().split(None, 1)

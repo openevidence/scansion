@@ -7,12 +7,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .io import write_gtf, write_proteins_fasta
+from .io import write_cds_fasta, write_gtf, write_proteins_fasta
 
 
 @dataclass
@@ -22,6 +23,9 @@ class GenePrediction:
     strand: str
     exons: List[Tuple[int, int]]  # 1-based inclusive CDS intervals sorted ascending
     score: float
+    phases: List[int] = field(default_factory=list)
+    partial_5p: bool = False
+    partial_3p: bool = False
 
     @property
     def start(self) -> int:
@@ -87,14 +91,15 @@ def _locate_core_binary() -> Path:
 def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
     genes: Dict[str, GenePrediction] = {}
     tx_to_gene: Dict[str, str] = {}
-    with open(gff3_path, "r", encoding="utf-8") as fh:
+    exon_rows: Dict[str, List[Tuple[int, int, int]]] = {}
+    with open(gff3_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
         for line in fh:
             if not line or line.startswith("#"):
                 continue
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 9:
                 continue
-            chrom, _, ftype, s_str, e_str, score_str, strand, _, attrs = parts
+            chrom, _, ftype, s_str, e_str, score_str, strand, phase_str, attrs = parts
             amap = {}
             for tok in attrs.split(";"):
                 if "=" in tok:
@@ -103,7 +108,26 @@ def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
             if ftype == "gene":
                 gid = amap.get("ID", "")
                 sc = float(score_str) if score_str != "." else 0.0
-                genes[gid] = GenePrediction(gene_id=gid, chrom=chrom, strand=strand, exons=[], score=sc)
+                p5 = False
+                p3 = False
+                pval = amap.get("partial", "")
+                if pval == "true":
+                    open_l = "start_range" in amap
+                    open_r = "end_range" in amap
+                    if open_l or open_r:
+                        p5 = open_l if strand == "+" else open_r
+                        p3 = open_r if strand == "+" else open_l
+                    else:
+                        p5 = True
+                        p3 = True
+                elif len(pval) == 2 and pval[0] in "01" and pval[1] in "01":
+                    p5 = pval[0] == "1"
+                    p3 = pval[1] == "1"
+                genes[gid] = GenePrediction(
+                    gene_id=gid, chrom=chrom, strand=strand, exons=[], score=sc,
+                    phases=[], partial_5p=p5, partial_3p=p3,
+                )
+                exon_rows[gid] = []
             elif ftype == "mRNA":
                 tid = amap.get("ID", "")
                 pid = amap.get("Parent", "")
@@ -112,10 +136,13 @@ def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
                 pid = amap.get("Parent", "")
                 gid = tx_to_gene.get(pid, pid)
                 if gid in genes:
-                    genes[gid].exons.append((int(s_str), int(e_str)))
+                    ph = int(phase_str) if phase_str in ("0", "1", "2") else 0
+                    exon_rows[gid].append((int(s_str), int(e_str), ph))
     out = list(genes.values())
     for g in out:
-        g.exons.sort()
+        rows = sorted(exon_rows[g.gene_id], key=lambda x: (x[0], x[1]))
+        g.exons = [(s, e) for s, e, _ in rows]
+        g.phases = [ph for _, _, ph in rows]
     return out
 
 
@@ -146,6 +173,9 @@ def annotate(
     proteins: Optional[str | Path] = None,
     output_gtf: Optional[str | Path] = None,
     output_proteins: Optional[str | Path] = None,
+    output_cds: Optional[str | Path] = None,
+    tmp_dir: Optional[str | Path] = None,
+    quiet: bool = False,
     fdr: float = 0.05,
     threads: int = 0,
     allow_partial: bool = True,
@@ -168,7 +198,13 @@ def annotate(
     if not genome_path.is_file():
         raise FileNotFoundError(f"Genome FASTA not found: {genome_path}")
 
-    with tempfile.TemporaryDirectory(prefix="scansion_") as td:
+    tmp_root: Optional[str] = None
+    if tmp_dir is not None:
+        tp = Path(tmp_dir)
+        tp.mkdir(parents=True, exist_ok=True)
+        tmp_root = str(tp)
+
+    with tempfile.TemporaryDirectory(prefix="scansion_", dir=tmp_root) as td:
         td_path = Path(td)
         gff_out = Path(output_gff3) if output_gff3 is not None else (td_path / "predictions.gff3")
         gff_out.parent.mkdir(parents=True, exist_ok=True)
@@ -207,12 +243,20 @@ def annotate(
 
         univ_info: Dict[str, object] = {}
         if model == "ab-initio":
+            if not quiet:
+                print(f"[SCANSION] Running ab-initio core on {genome_path.name}...", file=sys.stderr, flush=True)
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if proc.returncode != 0:
                 raise RuntimeError(f"scansion-core exited with {proc.returncode}:\n{proc.stderr}")
         elif model == "universal":
             from .universal import run_universal_pipeline
-            univ_info = run_universal_pipeline(core_bin, in_fa, gff_out, diag_path, cmd, threads, genetic_code=genetic_code, _scorer_override=_scorer_override)
+            univ_info = run_universal_pipeline(
+                core_bin, in_fa, gff_out, diag_path, cmd, threads,
+                genetic_code=genetic_code,
+                tmp_dir=tmp_root,
+                quiet=quiet,
+                _scorer_override=_scorer_override,
+            )
         else:
             raise ValueError(f"Unknown model {model!r}; expected 'ab-initio' or 'universal'.")
 
@@ -233,7 +277,7 @@ def annotate(
                 compute_provenance_root,
                 stamp_gff3_provenance,
             )
-            fm = compute_fasta_merkle(genome_path)
+            fm = compute_fasta_merkle(in_fa)
             am = compute_annotation_merkle(genes)
             msha = "ab-initio" if (model == "ab-initio" or (univ_info and univ_info.get("universal_abstained"))) else str(univ_info.get("model_sha256") or "")
             pr_root = compute_provenance_root(fm, am, msha, __version__)
@@ -251,7 +295,9 @@ def annotate(
         if output_gtf is not None:
             write_gtf(genes, output_gtf)
         if output_proteins is not None:
-            write_proteins_fasta(genes, genome_path, output_proteins, genetic_code=diag.genetic_code)
+            write_proteins_fasta(genes, in_fa, output_proteins, genetic_code=diag.genetic_code)
+        if output_cds is not None:
+            write_cds_fasta(genes, in_fa, output_cds)
 
         return AnnotationResult(
             genes=genes,
@@ -272,13 +318,22 @@ def predict_genes(
     model: str = "universal",
     seed: Optional[int] = None,
     pbx: Optional[str | os.PathLike] = None,
+    tmp_dir: Optional[str | Path] = None,
+    quiet: bool = True,
 ) -> AnnotationResult:
     """In-memory convenience wrapper accepting `{contig_name: dna_string}`."""
-    with tempfile.TemporaryDirectory(prefix="scansion_mem_") as td:
+    tmp_root = str(Path(tmp_dir)) if tmp_dir is not None else None
+    if tmp_root is not None:
+        Path(tmp_root).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="scansion_mem_", dir=tmp_root) as td:
         fa = Path(td) / "input.fa"
-        with open(fa, "w", encoding="utf-8") as fh:
+        with open(fa, "w", encoding="utf-8", errors="surrogateescape") as fh:
             for name, seq in sequences.items():
                 fh.write(f">{name}\n")
                 for i in range(0, len(seq), 80):
                     fh.write(seq[i : i + 80] + "\n")
-        return annotate(fa, fdr=fdr, threads=threads, allow_partial=allow_partial, genetic_code=genetic_code, model=model, seed=seed, pbx=pbx)
+        return annotate(
+            fa, fdr=fdr, threads=threads, allow_partial=allow_partial,
+            genetic_code=genetic_code, model=model, seed=seed, pbx=pbx,
+            tmp_dir=tmp_root, quiet=quiet,
+        )

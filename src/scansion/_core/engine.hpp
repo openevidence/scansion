@@ -41,6 +41,7 @@ struct ContigInput {
     std::vector<uint8_t> seq;
     StrandEvidence ev_plus;
     StrandEvidence ev_minus; // coordinates in reverse-complement strand space
+    std::vector<uint8_t> softmask_bits = {}; // 1 bit/bp RepeatMasker/EDTA soft-mask (empty if all uppercase)
 };
 
 struct EngineConfig {
@@ -176,32 +177,44 @@ inline std::pair<std::vector<SeedSegment>, size_t> extract_stage0_seeds(
 
     // A. Protein blocks + joint (stop-survival + Z_3) ORF seeds — OpenMP parallel over 2*NC strands,
     //    slicing RC per 4 Mb chunk so ZERO whole-genome rc_seqs array is ever allocated!
-    std::vector<std::vector<SeedSegment>> per_strand_seeds(NC * 2);
-#ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic, 1)
-#endif
+    constexpr size_t SBLK = 4000000; // 4 Mb chunks -> 1t==Nt deterministic intra-contig scaling to 64-128 cores!
+    constexpr size_t SOV  = 30000;
+    struct S0Chunk { size_t ci; bool is_m; size_t core_lo; size_t core_hi; bool first_chunk; };
+    std::vector<S0Chunk> s0_chunks;
     for (size_t si = 0; si < NC * 2; ++si) {
         const size_t ci = si / 2;
         const bool is_m = (si % 2 == 1);
+        const size_t L = contigs[ci].seq.size();
+        if (L < 90) continue;
+        for (size_t core_lo = 0; core_lo < L; core_lo += SBLK) {
+            s0_chunks.push_back({ci, is_m, core_lo, std::min(L, core_lo + SBLK), core_lo == 0});
+        }
+    }
+    std::vector<std::vector<SeedSegment>> per_strand_seeds(s0_chunks.size());
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 1)
+#endif
+    for (size_t ki = 0; ki < s0_chunks.size(); ++ki) {
+        const size_t ci = s0_chunks[ki].ci;
+        const bool is_m = s0_chunks[ki].is_m;
+        const size_t core_lo = s0_chunks[ki].core_lo;
+        const size_t core_hi = s0_chunks[ki].core_hi;
         const auto& fwd = contigs[ci].seq;
         const size_t L = fwd.size();
-        if (L < 90) continue;
-        auto& out_s = per_strand_seeds[si];
+        auto& out_s = per_strand_seeds[ki];
         const auto& ev = is_m ? contigs[ci].ev_minus : contigs[ci].ev_plus;
 
-        for (const auto& pb : ev.prot_blocks) {
-            uint32_t s = std::min<uint32_t>(pb.start, uint32_t(L));
-            uint32_t e = std::min<uint32_t>(pb.end, uint32_t(L));
-            if (e >= s + 60 && pb.ll_per_codon > 0.3f) {
-                out_s.push_back({ci, is_m, s, e, 2.0, false, false});
+        if (s0_chunks[ki].first_chunk) {
+            for (const auto& pb : ev.prot_blocks) {
+                uint32_t s = std::min<uint32_t>(pb.start, uint32_t(L));
+                uint32_t e = std::min<uint32_t>(pb.end, uint32_t(L));
+                if (e >= s + 60 && pb.ll_per_codon > 0.3f) {
+                    out_s.push_back({ci, is_m, s, e, 2.0, false, false});
+                }
             }
         }
 
-        // Scan in 8 Mb chunks (with 30 kb overlap for long ORFs) -> <= 8 MB transient per thread!
-        constexpr size_t SBLK = 8000000;
-        constexpr size_t SOV  = 30000;
-        for (size_t core_lo = 0; core_lo < L; core_lo += SBLK) {
-            size_t core_hi = std::min(L, core_lo + SBLK);
+        {
             size_t wlo = (core_lo > SOV) ? (core_lo - SOV) : 0;
             size_t whi = std::min(L, core_hi + SOV);
             std::vector<uint8_t> seq = slice_strand_seq(fwd, is_m, wlo, whi);
@@ -1578,6 +1591,17 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     //   2. Sort contigs by strict content-only total order (length DESC, 128-bit FNV-1a ASC, bytes ASC, name ASC)
     //      so neither contig order nor reverse-complementation can change any internal stage or tie-break.
     //   3. Restore original contig orientation/order and map predicted genes back to input coordinates on return.
+    auto reverse_softmask_bits = [](std::vector<uint8_t>& bits, size_t L) {
+        if (bits.empty() || L <= 1) return;
+        for (size_t p = 0, q = L - 1; p < q; ++p, --q) {
+            uint8_t bp = uint8_t((bits[p >> 3] >> (p & 7)) & 1u);
+            uint8_t bq = uint8_t((bits[q >> 3] >> (q & 7)) & 1u);
+            if (bp != bq) {
+                bits[p >> 3] ^= uint8_t(1u << (p & 7));
+                bits[q >> 3] ^= uint8_t(1u << (q & 7));
+            }
+        }
+    };
     struct CanonState {
         std::vector<ContigInput>& ref;
         std::vector<size_t> orig_idx;   // canon_pos -> original index
@@ -1589,8 +1613,19 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             const size_t n = ref.size();
             for (size_t i = 0; i < n; ++i) {
                 if (flipped[i]) {
+                    const size_t L = ref[i].seq.size();
                     ref[i].seq = revcomp_seq(ref[i].seq);
                     std::swap(ref[i].ev_plus, ref[i].ev_minus);
+                    if (!ref[i].softmask_bits.empty() && L > 1) {
+                        for (size_t p = 0, q = L - 1; p < q; ++p, --q) {
+                            uint8_t bp = uint8_t((ref[i].softmask_bits[p >> 3] >> (p & 7)) & 1u);
+                            uint8_t bq = uint8_t((ref[i].softmask_bits[q >> 3] >> (q & 7)) & 1u);
+                            if (bp != bq) {
+                                ref[i].softmask_bits[p >> 3] ^= uint8_t(1u << (p & 7));
+                                ref[i].softmask_bits[q >> 3] ^= uint8_t(1u << (q & 7));
+                            }
+                        }
+                    }
                 }
             }
             std::vector<ContigInput> orig(n);
@@ -1624,22 +1659,37 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             const auto& s = contigs[i].seq;
             const size_t L = s.size();
             bool flip = false;
+            bool decided = false;
             for (size_t p = 0; p < L; ++p) {
                 uint8_t f = s[p];
                 uint8_t r = comp_base(s[L - 1 - p]);
-                if (r != f) { flip = (r < f); break; }
+                if (r != f) { flip = (r < f); decided = true; break; }
+            }
+            if (!decided && !contigs[i].softmask_bits.empty()) {
+                const auto& sm = contigs[i].softmask_bits;
+                for (size_t p = 0; p < L; ++p) {
+                    uint8_t fb = uint8_t((sm[p >> 3] >> (p & 7)) & 1u);
+                    size_t q = L - 1 - p;
+                    uint8_t rb = uint8_t((sm[q >> 3] >> (q & 7)) & 1u);
+                    if (rb != fb) { flip = (rb < fb); break; }
+                }
             }
             if (flip) {
                 contigs[i].seq = revcomp_seq(contigs[i].seq);
                 std::swap(contigs[i].ev_plus, contigs[i].ev_minus);
+                reverse_softmask_bits(contigs[i].softmask_bits, L);
             }
-            // Dual independent 64-bit FNV-1a content hashes for O(1) deterministic ordering
+            // Dual independent 64-bit FNV-1a content hashes (seq + softmask) for O(1) deterministic ordering
             uint64_t h0 = 14695981039346656037ULL, h1 = 1099511628211ULL ^ 0x9e3779b97f4a7c15ULL;
             bool has_acgt = false;
-            for (uint8_t b : contigs[i].seq) {
+            const auto& sm_h = contigs[i].softmask_bits;
+            for (size_t p = 0; p < L; ++p) {
+                uint8_t b = contigs[i].seq[p];
                 if (b < 4) has_acgt = true;
-                h0 = (h0 ^ uint64_t(b)) * 1099511628211ULL;
-                h1 = (h1 ^ uint64_t(b + 17u)) * 6364136223846793005ULL + 1442695040888963407ULL;
+                uint8_t sm_b = sm_h.empty() ? 0u : uint8_t((sm_h[p >> 3] >> (p & 7)) & 1u);
+                uint64_t sym = uint64_t(b) | (uint64_t(sm_b) << 4);
+                h0 = (h0 ^ sym) * 1099511628211ULL;
+                h1 = (h1 ^ (sym + 17u)) * 6364136223846793005ULL + 1442695040888963407ULL;
             }
             keys[i] = {i, L, h0, h1, flip, has_acgt};
         }
@@ -1728,7 +1778,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         const float r_nc = float(n_noncan) / float(n_can + n_noncan + 1);
         const float eps_rna = std::clamp(0.005f + r_nc, 0.005f, 0.25f);
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1)
+        #pragma omp parallel for schedule(dynamic, 1) if(NC >= 4)
 #endif
         for (size_t i = 0; i < NC; ++i) {
             const size_t L = contigs[i].seq.size();
@@ -1747,10 +1797,118 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         for (size_t i = 0; i < NC; ++i) rep_counter.add_sequence(contigs[i].seq);
         rep_counter.finalize_threshold(seq_ptrs);
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1)
+        #pragma omp parallel for schedule(dynamic, 1) if(NC >= 4)
 #endif
         for (size_t i = 0; i < NC; ++i) {
             drep_plus[i] = rep_counter.build_repeat_code(contigs[i].seq);
+            if (!contigs[i].softmask_bits.empty()) {
+                const auto& sm = contigs[i].softmask_bits;
+                const auto& sq = contigs[i].seq;
+                const size_t L = sq.size();
+                auto& dr = drep_plus[i];
+                // Canonical exact-RC-symmetric O(L) soft-mask integration:
+                //   - h2_sm (bits 1..4): dinucleotide Shannon entropy H2 / log(16) strictly over
+                //     soft-masked dinucleotides (sm_at(j) && sm_at(j+1)) in the centered 65-bp
+                //     window [p-32, p+32] (bijective under reverse complement; unmasked flanking
+                //     coding DNA never inflates the entropy of a short masked micro-tract).
+                //   - sm_q  (bits 5..7): continuous ORF-scale soft-mask fraction over centered 301-bp
+                //     window [p-150, p+150] (bijective under reverse complement).
+                // Selected as a coupled (h2, cf) pair against the de novo k-mer rep_code (skipping
+                // negligible sm_q == 0 touches so short masked runs never flip bit 0 or cross-breed
+                // entropy and copy-number fields across sources).
+                auto apply_sm_chunk = [&](size_t c_lo, size_t c_hi) {
+                    constexpr size_t H_RAD = 32;   // 65-bp window -> 64 dinucleotides
+                    constexpr size_t S_RAD = 150;  // 301-bp ORF-scale window -> 100 codons
+                    constexpr double INV_LN16 = 0.36067376022224085; // 1 / ln(16)
+                    double xlnx[65];
+                    xlnx[0] = 0.0;
+                    for (int k = 1; k <= 64; ++k) xlnx[k] = double(k) * std::log(double(k));
+                    auto sm_at = [&](size_t idx) -> int {
+                        return int((sm[idx >> 3] >> (idx & 7)) & 1u);
+                    };
+                    // Initialize centered sliding soft-masked dinucleotide counts for p = c_lo.
+                    int dcnt[16] = {0};
+                    int d_tot = 0;
+                    size_t d_lo = (c_lo > H_RAD) ? (c_lo - H_RAD) : 0;
+                    size_t d_hi = std::min(L > 0 ? L - 1 : 0, c_lo + H_RAD);
+                    for (size_t j = d_lo; j < d_hi; ++j) {
+                        if (sm_at(j) && sm_at(j + 1)) {
+                            uint8_t a = sq[j], b = sq[j + 1];
+                            if (a < 4 && b < 4) { ++dcnt[(a << 2) | b]; ++d_tot; }
+                        }
+                    }
+                    // Initialize centered sliding soft-mask base count for p = c_lo: bases j in [s_lo, s_hi).
+                    int s_cnt = 0;
+                    size_t s_lo = (c_lo > S_RAD) ? (c_lo - S_RAD) : 0;
+                    size_t s_hi = std::min(L, c_lo + S_RAD + 1);
+                    for (size_t j = s_lo; j < s_hi; ++j) s_cnt += sm_at(j);
+
+                    for (size_t p = c_lo; p < c_hi; ++p) {
+                        if (p > c_lo) {
+                            size_t nd_lo = (p > H_RAD) ? (p - H_RAD) : 0;
+                            size_t nd_hi = std::min(L > 0 ? L - 1 : 0, p + H_RAD);
+                            while (d_lo < nd_lo) {
+                                if (sm_at(d_lo) && sm_at(d_lo + 1)) {
+                                    uint8_t a = sq[d_lo], b = sq[d_lo + 1];
+                                    if (a < 4 && b < 4) { --dcnt[(a << 2) | b]; --d_tot; }
+                                }
+                                ++d_lo;
+                            }
+                            while (d_hi < nd_hi) {
+                                if (sm_at(d_hi) && sm_at(d_hi + 1)) {
+                                    uint8_t a = sq[d_hi], b = sq[d_hi + 1];
+                                    if (a < 4 && b < 4) { ++dcnt[(a << 2) | b]; ++d_tot; }
+                                }
+                                ++d_hi;
+                            }
+                            size_t ns_lo = (p > S_RAD) ? (p - S_RAD) : 0;
+                            size_t ns_hi = std::min(L, p + S_RAD + 1);
+                            while (s_lo < ns_lo) { s_cnt -= sm_at(s_lo); ++s_lo; }
+                            while (s_hi < ns_hi) { s_cnt += sm_at(s_hi); ++s_hi; }
+                        }
+                        if (sm_at(p)) {
+                            const size_t wlen = (s_hi > s_lo) ? (s_hi - s_lo) : 1;
+                            const double sf = double(s_cnt) / double(wlen);
+                            const uint8_t sm_q = uint8_t(std::clamp(int(std::lround(sf * 7.0)), 0, 7));
+                            if (sm_q == 0u) continue;
+                            uint8_t h2_sm = 0u;
+                            if (d_tot >= 2) {
+                                double sum_c = 0.0;
+                                for (int k = 0; k < 16; ++k) sum_c += xlnx[dcnt[k]];
+                                double H = (xlnx[d_tot] - sum_c) / double(d_tot);
+                                double h2 = std::clamp(H * INV_LN16, 0.0, 1.0);
+                                h2_sm = uint8_t(std::clamp(int(std::lround(h2 * 15.0)), 0, 15));
+                            }
+                            const uint8_t old_v = dr[p];
+                            if (!(old_v & 1u)) {
+                                dr[p] = uint8_t(1u | (h2_sm << 1) | (sm_q << 5));
+                            } else {
+                                const uint8_t old_h2 = uint8_t((old_v >> 1) & 15u);
+                                const uint8_t old_cf = uint8_t((old_v >> 5) & 7u);
+                                const uint32_t w_sm  = uint32_t(h2_sm) * uint32_t(h2_sm) * uint32_t(sm_q);
+                                const uint32_t w_old = uint32_t(old_h2) * uint32_t(old_h2) * uint32_t(old_cf);
+                                if (w_sm > w_old || (w_sm == w_old && h2_sm > old_h2)) {
+                                    dr[p] = uint8_t(1u | (h2_sm << 1) | (sm_q << 5));
+                                }
+                            }
+                        }
+                    }
+                };
+                constexpr size_t SM_CHUNK = 2097152;
+                if (L < 2 * SM_CHUNK || NC >= 4) {
+                    apply_sm_chunk(0, L);
+                } else {
+                    const size_t nch = (L + SM_CHUNK - 1) / SM_CHUNK;
+#ifdef _OPENMP
+                    #pragma omp parallel for schedule(dynamic, 1)
+#endif
+                    for (size_t ci_sm = 0; ci_sm < nch; ++ci_sm) {
+                        const size_t clo = ci_sm * SM_CHUNK;
+                        const size_t chi = std::min(L, clo + SM_CHUNK);
+                        apply_sm_chunk(clo, chi);
+                    }
+                }
+            }
         }
     } // 384 MB AdaptiveRepeatCounter freed immediately!
 
@@ -3352,23 +3510,21 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 const size_t L = contigs[ci].seq.size();
                 if (L < 200) continue;
                 const std::string pfx = "C" + std::to_string(ci);
-                for (int si = 0; si < 2; ++si) {
-                    const bool is_m = (si == 1);
-                    const char st_ch = is_m ? '-' : '+';
-                    const auto& full_ev = is_m ? contigs[ci].ev_minus : contigs[ci].ev_plus;
-                    std::vector<uint8_t> rc_buf;
-                    const std::vector<uint8_t>& full_seq = is_m ? (rc_buf = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
-                    const size_t nt = (L + BCHUNK - 1) / BCHUNK;
-                    std::vector<std::vector<Rec>> td(nt), ta(nt), ts(nt);
+                const size_t nt = (L + BCHUNK - 1) / BCHUNK;
+                std::vector<std::vector<Rec>> td(2 * nt), ta(2 * nt), ts(2 * nt);
 #ifdef _OPENMP
-                    #pragma omp parallel for schedule(dynamic, 1)
+                #pragma omp parallel for schedule(dynamic, 1)
 #endif
-                    for (size_t ti = 0; ti < nt; ++ti) {
+                for (size_t flat_i = 0; flat_i < 2 * nt; ++flat_i) {
+                    const int si = int(flat_i / nt);
+                    const size_t ti = flat_i % nt;
+                    const bool is_m = (si == 1);
+                    const auto& full_ev = is_m ? contigs[ci].ev_minus : contigs[ci].ev_plus;
                         const size_t klo = ti * BCHUNK;
                         const size_t khi = std::min(L, klo + BCHUNK);
                         const size_t wlo = (klo > BOV) ? (klo - BOV) : 0;
                         const size_t whi = std::min(L, khi + BOV);
-                        std::vector<uint8_t> wseq(full_seq.begin() + wlo, full_seq.begin() + whi);
+                        std::vector<uint8_t> wseq = slice_strand_seq(contigs[ci].seq, is_m, wlo, whi);
                         StrandEvidence wev;
                         for (const auto& j : full_ev.rna_juncs) {
                             if (j.donor >= wlo && j.acceptor + 2 <= whi)
@@ -3383,19 +3539,24 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                         for (const auto& e : evs) {
                             const size_t gp = wlo + e.pos;
                             if (gp < klo || gp >= khi) continue;
-                            if (e.kind == EV_DONOR) td[ti].push_back({uint32_t(gp), e.bnd_score});
-                            else if (e.kind == EV_ACCEPTOR) ta[ti].push_back({uint32_t(gp), e.bnd_score});
-                            else if (e.kind == EV_START) ts[ti].push_back({uint32_t(gp), e.bnd_score});
+                            if (e.kind == EV_DONOR) td[flat_i].push_back({uint32_t(gp), e.bnd_score});
+                            else if (e.kind == EV_ACCEPTOR) ta[flat_i].push_back({uint32_t(gp), e.bnd_score});
+                            else if (e.kind == EV_START) ts[flat_i].push_back({uint32_t(gp), e.bnd_score});
                         }
                     }
+                for (int si = 0; si < 2; ++si) {
+                    const char st_ch = (si == 1) ? '-' : '+';
+                    const size_t base_k = size_t(si) * nt;
                     auto flush_cat = [&](char kc, std::vector<std::vector<Rec>>& parts) {
-                        size_t tot = 0; for (const auto& v : parts) tot += v.size();
+                        size_t tot = 0;
+                        for (size_t ti = 0; ti < nt; ++ti) tot += parts[base_k + ti].size();
                         if (tot == 0) return;
                         std::string k = pfx + "|" + kc + st_ch;
                         uint32_t kl = uint32_t(k.size()), ne = uint32_t(tot);
                         must_write(sf, &kl, 4, 1, sp); must_write(sf, k.data(), 1, kl, sp);
                         must_write(sf, &ne, 4, 1, sp);
-                        for (auto& v : parts) {
+                        for (size_t ti = 0; ti < nt; ++ti) {
+                            auto& v = parts[base_k + ti];
                             if (!v.empty()) must_write(sf, v.data(), sizeof(Rec), v.size(), sp);
                             std::vector<Rec>().swap(v);
                         }

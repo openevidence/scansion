@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import bisect
 import os
+import sys
 from pathlib import Path
 from urllib.parse import quote
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -145,11 +147,119 @@ def _lookup_pbx_gene(
     return None
 
 
+
+def load_gene_id_map_tsv(tsv_path: str | os.PathLike[str]) -> Dict[str, str]:
+    """Load a 2-column TSV mapping predicted GFF3 gene IDs to `.pbx` gene symbols/IDs."""
+    mp: Dict[str, str] = {}
+    with open(tsv_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        for ln in fh:
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split("\t")
+            if len(parts) >= 2 and parts[0] and parts[1]:
+                mp[parts[0].strip()] = parts[1].strip()
+    return mp
+
+
+def map_genes_by_reference_gff(
+    pred_gff3: str | os.PathLike[str],
+    ref_gff: str | os.PathLike[str],
+) -> Dict[str, str]:
+    """Map predicted GFF3 gene IDs to reference gene symbols/IDs by largest strand-aware coordinate overlap.
+
+    Prioritizes `gene` features over `mRNA`/`transcript` features (and prefers `gene`/`gene_name` over
+    transcript accession `Name=` on `mRNA`/`transcript` rows), using a sorted prefix-max bisect index
+    for O(log M + k) overlap lookup per predicted gene.
+    """
+    ref_raw: Dict[Tuple[str, str], List[Tuple[int, int, int, str]]] = {}
+    with open(ref_gff, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        for ln in fh:
+            if not ln or ln.startswith("#"):
+                continue
+            cols = ln.rstrip("\r\n").split("\t")
+            if len(cols) < 9 or cols[2] not in ("gene", "mRNA", "transcript"):
+                continue
+            ftype = cols[2]
+            chrom, s, e, strand = cols[0], int(cols[3]), int(cols[4]), cols[6]
+            attrs: Dict[str, str] = {}
+            for tok in cols[8].split(";"):
+                tok = tok.strip()
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    attrs[k.strip()] = v.strip()
+                elif " " in tok:
+                    k, v = tok.split(" ", 1)
+                    attrs[k.strip()] = v.strip().strip('"')
+            if ftype == "gene":
+                sym = attrs.get("Name") or attrs.get("gene") or attrs.get("gene_name") or attrs.get("ID") or attrs.get("gene_id")
+                prio = 0
+            else:
+                # On RefSeq/Ensembl mRNA/transcript rows, Name= is often a transcript accession (NM_*/ENST*);
+                # prefer gene/gene_name before falling back to Name/gene_id/ID.
+                sym = attrs.get("gene") or attrs.get("gene_name") or attrs.get("Name") or attrs.get("gene_id") or attrs.get("ID")
+                prio = 1
+            if sym:
+                ref_raw.setdefault((chrom, strand), []).append((s, e, prio, sym))
+
+    # Build O(log M + k) sorted index with running prefix max end per (chrom, strand).
+    ref_idx: Dict[Tuple[str, str], Tuple[List[int], List[int], List[Tuple[int, int, int, str]]]] = {}
+    for key, rows in ref_raw.items():
+        rows.sort(key=lambda r: (r[0], r[2], r[1], r[3]))
+        starts = [r[0] for r in rows]
+        pmax: List[int] = []
+        mx = -1
+        for r in rows:
+            if r[1] > mx:
+                mx = r[1]
+            pmax.append(mx)
+        ref_idx[key] = (starts, pmax, rows)
+
+    out: Dict[str, str] = {}
+    with open(pred_gff3, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        for ln in fh:
+            if not ln or ln.startswith("#"):
+                continue
+            cols = ln.rstrip("\r\n").split("\t")
+            if len(cols) < 9 or cols[2] != "gene":
+                continue
+            chrom, s, e, strand = cols[0], int(cols[3]), int(cols[4]), cols[6]
+            attrs = dict(kv.split("=", 1) for kv in cols[8].split(";") if "=" in kv)
+            gid = attrs.get("ID", "")
+            if not gid or gid in out:
+                continue
+            entry = ref_idx.get((chrom, strand))
+            if entry is None:
+                continue
+            starts, pmax, rows = entry
+            # All intervals with rs <= e have index < hi; all with prefix max_end >= s have index >= lo.
+            hi = bisect.bisect_right(starts, e)
+            if hi == 0:
+                continue
+            lo = bisect.bisect_left(pmax, s, 0, hi)
+            best_ov = 0
+            best_prio = 2
+            best_sym = None
+            for idx_r in range(lo, hi):
+                rs, re_, prio, sym = rows[idx_r]
+                if re_ < s:
+                    continue
+                ov = min(e, re_) - max(s, rs) + 1
+                if ov > best_ov or (ov == best_ov and prio < best_prio):
+                    best_ov = ov
+                    best_prio = prio
+                    best_sym = sym
+            if best_sym is not None:
+                out[gid] = best_sym
+    return out
+
+
 def annotate_with_pbx(
     prediction_or_gff3: Any,
     pbx_source: str | os.PathLike[str] | PbxExpressionSummary,
     *,
     gene_id_map: Optional[Mapping[str, str]] = None,
+    reference_gff: Optional[str | os.PathLike[str]] = None,
     output_gff3: Optional[str | os.PathLike[str]] = None,
 ) -> PbxValidationResult:
     """Attach `.pbx` single-cell expression support to SCANSION predictions or a GFF3 file.
@@ -166,7 +276,7 @@ def annotate_with_pbx(
     if isinstance(prediction_or_gff3, (str, os.PathLike)):
         in_gff = Path(prediction_or_gff3)
         seen: set[str] = set()
-        for ln in in_gff.read_text(encoding="utf-8").splitlines():
+        for ln in in_gff.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
             if not ln or ln.startswith("#"):
                 continue
             cols = ln.split("\t")
@@ -184,10 +294,31 @@ def annotate_with_pbx(
         for g in prediction_or_gff3:
             gene_entries.append((str(g.gene_id), None))
 
+    eff_map: Optional[Dict[str, str]] = dict(gene_id_map) if gene_id_map is not None else None
+    if reference_gff is not None:
+        if in_gff is not None and Path(in_gff).is_file():
+            ref_map = map_genes_by_reference_gff(in_gff, reference_gff)
+        else:
+            objs = list(prediction_or_gff3.genes) if hasattr(prediction_or_gff3, "genes") else list(prediction_or_gff3)
+            if not all(hasattr(g, "chrom") and hasattr(g, "start") and hasattr(g, "end") and hasattr(g, "strand") for g in objs):
+                raise ValueError("reference_gff requires a GFF3 path or GenePrediction objects with chrom/start/end/strand")
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="scansion_refmap_") as td_rm:
+                tmp_gff = Path(td_rm) / "pred.gff3"
+                with open(tmp_gff, "w", encoding="utf-8", errors="surrogateescape") as tf:
+                    tf.write("##gff-version 3\n")
+                    for g in objs:
+                        tf.write(f"{g.chrom}\tSCANSION\tgene\t{int(g.start)}\t{int(g.end)}\t.\t{g.strand}\t.\tID={g.gene_id}\n")
+                ref_map = map_genes_by_reference_gff(tmp_gff, reference_gff)
+        if eff_map is None:
+            eff_map = ref_map
+        else:
+            ref_map.update(eff_map)
+            eff_map = ref_map
     matched: Dict[str, Dict[str, Any]] = {}
     n_expr = 0
     for gid, gnm in gene_entries:
-        gi = _lookup_pbx_gene(gid, gnm, gene_id_map, idx)
+        gi = _lookup_pbx_gene(gid, gnm, eff_map, idx)
         if gi is None:
             continue
         cnt = float(summary.counts[gi])
@@ -209,7 +340,7 @@ def annotate_with_pbx(
             raise ValueError("output_gff3 requires an existing input GFF3 path or AnnotationResult with gff3_path.")
         out_path = Path(output_gff3)
         out_lines: List[str] = []
-        for ln in Path(in_gff).read_text(encoding="utf-8").splitlines(keepends=True):
+        for ln in Path(in_gff).read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True):
             if not ln or ln.startswith("#"):
                 out_lines.append(ln)
                 continue
@@ -217,21 +348,25 @@ def annotate_with_pbx(
             if len(cols) >= 9 and cols[2] == "gene":
                 attrs = dict(kv.split("=", 1) for kv in cols[8].split(";") if "=" in kv)
                 gid = attrs.get("ID", "")
+                kept = [
+                    tok for tok in cols[8].rstrip(";").split(";")
+                    if tok and not tok.startswith(("pbx_gene=", "pbx_counts=", "pbx_cells=", "pbx_frac="))
+                ]
+                base_attr = ";".join(kept)
                 if gid in matched:
                     m = matched[gid]
                     cnt_s = f"{round(float(m['pbx_counts']), 4):.4f}".rstrip("0").rstrip(".") or "0"
                     extra = f"pbx_gene={quote(str(m['pbx_gene']), safe='')};pbx_counts={cnt_s};pbx_cells={m['pbx_cells']};pbx_frac={m['pbx_frac']:.6f}"
-                    kept = [
-                        tok for tok in cols[8].rstrip(";").split(";")
-                        if tok and not tok.startswith(("pbx_gene=", "pbx_counts=", "pbx_cells=", "pbx_frac="))
-                    ]
-                    base_attr = ";".join(kept)
                     cols[8] = f"{base_attr};{extra}" if base_attr else extra
-                    out_lines.append("\t".join(cols) + "\n")
-                    continue
+                else:
+                    cols[8] = base_attr
+                out_lines.append("\t".join(cols) + "\n")
+                continue
             out_lines.append(ln)
-        out_path.write_text("".join(out_lines), encoding="utf-8")
+        out_path.write_text("".join(out_lines), encoding="utf-8", errors="surrogateescape")
 
+    if gene_entries and not matched:
+        print("[SCANSION] Warning: 0 predicted genes matched `.pbx` gene IDs/names; pass --gene-id-map <tsv> or --reference-gff <gff3> to map generated scansion_g* IDs.", file=sys.stderr)
     return PbxValidationResult(
         source=summary.source,
         n_cells=summary.n_cells,
