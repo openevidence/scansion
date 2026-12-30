@@ -73,3 +73,15 @@ SCANSION fits local GC bins, coding statistics, repeat copy numbers, splicing su
 Full release notes and historical benchmark tables live in [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/openevidence/scansion/releases).
 
 If you use SCANSION in published work, please cite [CITATION.cff](CITATION.cff). Released under the [MIT License](LICENSE).
+
+## Citation
+
+```bibtex
+@software{tarashansky2026scansion,
+  author  = {Tarashansky, Alexander and {OpenEvidence}},
+  title   = {SCANSION: Zero-Retrain Eukaryotic and Prokaryotic Gene Prediction},
+  year    = {2026},
+  url     = {https://github.com/openevidence/scansion},
+  note    = {Corresponding author: OpenEvidence}
+}
+```
