@@ -1028,21 +1028,8 @@ def run_universal_pipeline(
             has_coding = bool(cmeta["has_global_coding"])
             n_base_genes = int(cmeta["n_genes_final"])
 
-            if not has_coding or n_base_genes == 0:
-                _finish_hook("ABSTAIN")
-                _publish_outputs(apply_gff, apply_diag)
-                return {
-                    "model_mode": "universal",
-                    "universal_abstained": True,
-                    "universal_w_donor": 0.0,
-                    "universal_w_acceptor": 0.0,
-                    "universal_w_start": 0.0,
-                    "universal_w_body": 0.0,
-                    "universal_base_body_scale": 1.0,
-                    "universal_l_cds": 0.0,
-                    "universal_tau_ar1": 0.0,
-                    "universal_body_oof_dll": 0.0,
-                }
+            # With no genes of this genome to calibrate on, the network is used at face value (see below)
+            uncalibrated = not has_coding or n_base_genes == 0
             supported_gc = meta.get("supported_genetic_codes")
             if supported_gc is not None and gcode not in supported_gc:
                 _finish_hook("ABSTAIN")
@@ -1303,7 +1290,13 @@ def run_universal_pipeline(
                                 n_site_tracks += 1
 
                             # Exact 1-pass streaming lag-3 stats over BOTH + and - strands of merged EM gene intervals (invariant to min_lex flip!)
-                            if ci in em_gene_spans_fwd:
+                            # (over the whole contig, in 1 Mb blocks, when there are no EM genes to measure it in)
+                            if uncalibrated:
+                                for b0 in range(0, L, 1_000_000):
+                                    b1 = min(L, b0 + 1_000_000)
+                                    seg = np.maximum(np.maximum(bf0[b0:b1], bf1[b0:b1]), bf2[b0:b1]).astype(np.float64) / q_scale
+                                    lag3_stats.update(seg, arr_st[b0:b1] < 4)
+                            elif ci in em_gene_spans_fwd:
                                 raw_sp = em_gene_spans_fwd[ci] if si == 0 else [(L - ge, L - gs) for gs, ge in em_gene_spans_fwd[ci]]
                                 spans_s = sorted((max(0, gs), min(L, ge)) for gs, ge in raw_sp if ge > gs)
                                 merged: List[Tuple[int, int]] = []
@@ -1628,22 +1621,35 @@ def run_universal_pipeline(
                 if pool is not None:
                     pool.shutdown(wait=True)
 
-            w_donor, _ = _fit_2fold_oof_weight(fd_d) if splice_on else (0.0, 0.0)
-            w_acceptor, _ = _fit_2fold_oof_weight(fd_a) if splice_on else (0.0, 0.0)
-            w_start, _ = _fit_2fold_oof_weight(fd_s)
-            body_ok, body_dll = _fit_2fold_oof_body_gate(fd_body)
-            tau_ar1 = lag3_stats.compute_tau_ar1() if body_ok else 0.0
-            l_cds_unit = (1.0 / max(1.0, tau_ar1)) if (body_ok and tau_ar1 > 0.0) else 0.0
-            w_body = 0.0
-            if l_cds_unit > 0.0 and fd_bcal[0][0] and fd_bcal[1][0]:
-                w_body = _fit_2fold_oof_info_share(fd_bcal)
-            base_body_scale = round(1.0 - w_body, 4)
-            l_cds = round(w_body * l_cds_unit, 6)
+            if uncalibrated:
+                # The fits below learn how much to trust the network from the genome's own genes. Without any, its
+                # log-odds are taken as they are: site scores at weight 1, and body scores divided by the network's own
+                # autocorrelation length so that neighbouring codons are not counted twice. Untrained codon statistics
+                # get weight 0. Every call must still beat the shuffled decoys and the genome-wide Kraft bound.
+                tau_ar1 = lag3_stats.compute_tau_ar1()
+                l_cds = round(1.0 / tau_ar1, 6) if tau_ar1 > 0.0 else 0.0
+                w_start = 1.0 if l_cds > 0.0 else 0.0
+                w_donor = w_acceptor = w_start if splice_on else 0.0
+                w_body, base_body_scale, body_dll = 1.0, 0.0, 0.0
+                s_int = l_cds if splice_on else 0.0
+                int_ok, int_seg_dll, int_ic_dll = s_int > 0.0, 0.0, 0.0
+            else:
+                w_donor, _ = _fit_2fold_oof_weight(fd_d) if splice_on else (0.0, 0.0)
+                w_acceptor, _ = _fit_2fold_oof_weight(fd_a) if splice_on else (0.0, 0.0)
+                w_start, _ = _fit_2fold_oof_weight(fd_s)
+                body_ok, body_dll = _fit_2fold_oof_body_gate(fd_body)
+                tau_ar1 = lag3_stats.compute_tau_ar1() if body_ok else 0.0
+                l_cds_unit = (1.0 / max(1.0, tau_ar1)) if (body_ok and tau_ar1 > 0.0) else 0.0
+                w_body = 0.0
+                if l_cds_unit > 0.0 and fd_bcal[0][0] and fd_bcal[1][0]:
+                    w_body = _fit_2fold_oof_info_share(fd_bcal)
+                base_body_scale = round(1.0 - w_body, 4)
+                l_cds = round(w_body * l_cds_unit, 6)
 
-            int_ok, s_int, int_seg_dll, int_ic_dll = (
-                _fit_2fold_oof_segment_sint(fd_seg_ig, fd_seg_ic, w_body)
-                if (splice_on and w_body > 0.0) else (False, 0.0, 0.0, 0.0)
-            )
+                int_ok, s_int, int_seg_dll, int_ic_dll = (
+                    _fit_2fold_oof_segment_sint(fd_seg_ig, fd_seg_ic, w_body)
+                    if (splice_on and w_body > 0.0) else (False, 0.0, 0.0, 0.0)
+                )
             floor_off = 1 if (w_donor > 0.0 or w_acceptor > 0.0 or w_start > 0.0 or l_cds > 0.0 or s_int > 0.0) else 0
             calib_info: Dict[str, object] = {
                 "model_mode": "universal",

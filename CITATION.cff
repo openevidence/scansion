@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use SCANSION in your research, please cite it using the metadata below (first author: Alexander Tarashansky; corresponding author: OpenEvidence)."
 title: "SCANSION: Zero-Retrain Eukaryotic and Prokaryotic Gene Prediction"
 type: software
-version: "1.7.4"
+version: "1.7.5"
 date-released: "2026-12-30"
 license: MIT
 repository-code: "https://github.com/openevidence/scansion"

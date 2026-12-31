@@ -964,7 +964,9 @@ struct CodingModel {
         const std::array<std::vector<float>, 3>* prot_ll = nullptr,
         const std::vector<uint8_t>* dispersed_rep_mask = nullptr,
         const GeneticCode& gcode = GeneticCode::from_table(1),
-        double base_body_scale = 1.0
+        double base_body_scale = 1.0,
+        double repeat_weight = 1.0,                         // weight of repeats inferred from copy number
+        const std::vector<uint8_t>* user_masked = nullptr   // soft-masked by the user: always weight 1
     ) const {
         const size_t L = seq.size();
         FramePrefixSums out;
@@ -1096,7 +1098,7 @@ struct CodingModel {
                     int b0 = (c >> 4) & 3, b2 = c & 3;
                     // Universal LUCA RNY bias: pos0 prefers Purine (A/G), pos1 prefers A/T slightly, pos2 GC/pyrimidine
                     double rny = ((b0 == 0 || b0 == 2) ? 0.12 : -0.12) + ((b2 == 1 || b2 == 3) ? 0.05 : -0.05);
-                    ll_cds = double(neg_log_surv[g][prev_b]) * 0.5 + rny;
+                    ll_cds = base_body_scale * (double(neg_log_surv[g][prev_b]) * 0.5 + rny);
                 }
 
                 // De novo dispersed-repeat null suppression (real protein homology overrides cleanly below).
@@ -1111,7 +1113,7 @@ struct CodingModel {
                             const uint8_t mv = (*dispersed_rep_mask)[p + q];
                             if (mv & 1u) {
                                 const double h2 = double((mv >> 1) & 15u) / 15.0;
-                                wh_sum += h2 * h2;
+                                wh_sum += h2 * h2 * ((user_masked && (*user_masked)[p + q]) ? 1.0 : repeat_weight);
                             }
                         }
                         if (wh_sum > 0.0) {

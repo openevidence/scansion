@@ -2,6 +2,19 @@
 
 All notable changes and historical benchmark tables for SCANSION are documented in this file.
 
+## 1.7.5 (2026-12-31)
+
+### Fixed
+- **Small and gene-poor sequences no longer return zero genes (`_core/engine.hpp`, `universal.py`):** A sequence with too little codon bias to train on stopped before the neural network ran. The network now runs on it uncalibrated: site scores count in full, and body scores are divided by the network's own autocorrelation length. The genome's total score, less 1.5 times that of its shuffled controls, must reach the genome-wide bound before any gene is reported. Of 15 plasmids that returned nothing in v1.7.4, 14 now return genes, as do two red-alga mitochondria, 5 of 12 small viruses, and the first 15 Mb of orangutan chromosome 10 (0 to 187 genes, 95.9% of called bases annotated as coding).
+- **Identical gene families in gene-dense genomes (`_core/engine.hpp`, `_core/coding.hpp`):** Repeats always counted as mobile elements. Their penalty is now scaled by the odds that a repeat is non-coding, (1 - d) / d for coding density d, capped at 1. Sparse genomes such as human and maize are unchanged. Genes with four or more identical copies found: *Phytoplasma luffae* 8 to 92 of 162, *Pseudonocardia* 0 to 24 of 24, *E. coli* O157:H7 32 to 58 of 70.
+- **Start codons in `--faa` under `--gcode auto`:** Genomes without introns now report genetic code 11, so GTG and TTG starts are written as M. The codons read as amino acids and stops are the same as in code 1.
+- **Genetic code 4 in small genomes:** The evidence needed to choose code 4 or 6 scales with genome length instead of a fixed 250 nats.
+
+### Known costs
+- **Decayed tandem repeats:** On three synthetic 500 kb arrays that already triggered false calls, these rise from 656 to 1,028. The other 12 repeat, pseudogene, and reversed-sequence controls are unchanged.
+- **Scores against RefSeq:** Insertion-sequence genes that RefSeq joins across a frameshift are reported as two genes. Complete-gene F1 therefore falls from 85.25% to 84.34% on *Undibacterium*, while the share of coding bases found rises from 97.2% to 98.1%. On *Blastocystis* in default mode, exon F1 falls from 36.37% to 36.06% and complete-gene F1 from 12.67% to 12.38%; the cause is not traced.
+- **Runtime:** Sequences without measurable codon bias now take a full network pass. A 160 Mb control that v1.7.4 dismissed in 13 seconds takes about 12 minutes on 8 threads.
+
 ## 1.7.4 (2026-12-31)
 
 ### Added

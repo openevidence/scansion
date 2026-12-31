@@ -1453,7 +1453,9 @@ struct UniversalBundle {
                        const std::vector<uint8_t>* seq_ptr = nullptr,
                        const std::vector<uint8_t>* dispersed_rep_mask = nullptr,
                        const std::array<std::vector<float>, 3>* prot_ll = nullptr,
-                       bool base_pref_unscaled = false) const {
+                       bool base_pref_unscaled = false,
+                       double repeat_weight = 1.0,
+                       const std::vector<uint8_t>* user_masked = nullptr) const {
         if (!active || full_len < 200 || l_cds == 0.0) return;
         const std::string bkey = id_prefix + "|" + st_ch;
         if (!body_file.is_open()) throw std::runtime_error("UniversalBundle: net_fbody.bin not open for " + bkey);
@@ -1500,7 +1502,7 @@ struct UniversalBundle {
                                     const uint8_t mv = (*dispersed_rep_mask)[lp + q];
                                     if (mv & 1u) {
                                         const double h2 = (double((mv >> 1) & 15u) / 15.0) * (double(mv >> 5) / 7.0);
-                                        wh_sum += h2 * h2;
+                                        wh_sum += h2 * h2 * ((user_masked && (*user_masked)[lp + q]) ? 1.0 : repeat_weight);
                                     }
                                 }
                                 if (wh_sum > 0.0) {
@@ -2013,6 +2015,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         return gain;
     };
 
+    // Kraft bound on a genome-wide coding claim: twice the log of (2 strands * genome length / fwer_alpha)
+    const double global_kraft_bound = 2.0 * (std::log(std::max(1000.0, 2.0 * double(total_acgt))) + std::log(1.0 / std::max(1e-6, cfg.fwer_alpha)));
     GeneticCode gcode = GeneticCode::from_table(cfg.gcode_table > 0 ? cfg.gcode_table : 1);
     if (cfg.gcode_table == 0) {
         // Uniform stratified 4 Mb sample for genetic-code comparison (same ORF-only protocol for Tables 1, 4, 6;
@@ -2103,7 +2107,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             for (int alt_tid : {4, 6}) {
                 auto [g_alt, r_frac] = score_probe_code(alt_tid);
                 double min_frac = (alt_tid == 6) ? 0.015 : 0.005;
-                if (r_frac >= min_frac && g_alt >= std::max(1.0, g1) * 1.35 && g_alt > g1 + 250.0 && g_alt > best_gain) {
+                if (r_frac >= min_frac && g_alt >= std::max(1.0, g1) * 1.35 && g_alt > g1 + global_kraft_bound && g_alt > best_gain) {
                     best_gain = g_alt;
                     best_tid = alt_tid;
                 }
@@ -2170,8 +2174,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         }
     }
     oof_coding_gain -= 1.5 * oof_null_gain;
-    const double global_kraft_bound = 2.0 * (std::log(std::max(1000.0, 2.0 * double(total_acgt))) + std::log(1.0 / std::max(1e-6, cfg.fwer_alpha)));
-    if (oof_coding_gain < global_kraft_bound && !any_rna && !any_prot) {
+    // Without evidence or a network, a genome with no measurable codon bias has nothing to call genes from
+    if (oof_coding_gain < global_kraft_bound && !any_rna && !any_prot && cfg.universal_hook_dir.empty()) {
         diag.fdr_score_threshold = -1.0;
         diag.termination_reason = "below_stage0_oof_kraft";
         diag.wall_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2245,6 +2249,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         bool streamed = false;              // zero-seam streamed decode of strand range [win_lo, win_hi)
         const StrandEvidence* ev = nullptr; // evidence restricted to the range (nullptr: the whole strand's)
     };
+
+    double repeat_weight = 1.0; // set by repeat_null_weight() before each decode
 
     // Unified zero-overhead tiled decoder: slices seq/gc/drep, computes local tandem, rasterizes RNA & protein per tile!
     auto decode_tasks = [&](
@@ -2345,6 +2351,16 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 wgc.n_bins = n_gc_bins;
                 wgc.gc_bin = slice_strand_gc_bin(gc_plus[tk.ci], tk.is_minus, wlo, whi);
                 std::vector<uint8_t> wdm = slice_strand_mask(drep_plus[tk.ci], tk.is_minus, wlo, whi);
+                std::vector<uint8_t> wum; // user soft-mask, needed only while copy-number repeats are discounted
+                const auto& smb = contigs[tk.ci].softmask_bits;
+                if (repeat_weight < 1.0 && !smb.empty()) {
+                    wum.resize(W);
+                    for (size_t p = 0; p < W; ++p) {
+                        const size_t fp = tk.is_minus ? (full_L - 1 - (wlo + p)) : (wlo + p);
+                        wum[p] = uint8_t((smb[fp >> 3] >> (fp & 7)) & 1u);
+                    }
+                }
+                const std::vector<uint8_t>* um_ptr = wum.empty() ? nullptr : &wum;
                 std::vector<float> wbpm(size_t(n_gc_bins), 0.25f);
                 for (int g = 0; g < n_gc_bins; ++g) {
                     const auto& p0g = bg.p0[size_t(std::min(g, int(bg.p0.size()) - 1))];
@@ -2359,13 +2375,13 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     for (uint8_t b : tb.seq) { if (b >= 4) { has_n_win = true; break; } }
                 }
                 const double bbs_u = (apply_univ && ub.active && ub.l_cds > 0.0 && !has_n_win) ? ub.base_body_scale : 1.0;
-                tb.pref = cm.build_prefix_sums(tb.seq, wgc, bg, wtan, pll_ptr, &wdm, gcode, bbs_u);
+                tb.pref = cm.build_prefix_sums(tb.seq, wgc, bg, wtan, pll_ptr, &wdm, gcode, bbs_u, repeat_weight, um_ptr);
                 tb.events = extract_sparse_events(tb.seq, bs, wev, im_use.enabled, bs.allow_alt_starts, use_iir, gcode);
                 if (apply_univ && ub.active) {
                     const std::string cid = "C" + std::to_string(tk.ci);
                     const char st_ch = tk.is_minus ? '-' : '+';
                     ub.apply_to_events(cid, st_ch, wlo, whi, full_L, tb.events, &tb.seq);
-                    ub.apply_to_body(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, &tb.seq, &wdm, pll_ptr, has_n_win);
+                    ub.apply_to_body(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, &tb.seq, &wdm, pll_ptr, has_n_win, repeat_weight, um_ptr);
                     if (kn_ptr != nullptr) {
                         ub.apply_to_intron(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, tb.events, tb.intron_pref, &tb.seq);
                     }
@@ -2547,6 +2563,31 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     std::unordered_map<std::string, size_t> ctg_idx_map;
     ctg_idx_map.reserve(NC * 2);
     for (size_t ci = 0; ci < NC; ++ci) ctg_idx_map[contigs[ci].name] = ci;
+    // How strongly a repeated position counts against coding. A repeat is either a gene family or a mobile element; at
+    // coding density pi the prior odds that it is non-coding are (1 - pi) / pi, capped at certainty. pi is measured on
+    // single-copy sequence, which the repeat null does not touch, so the weight cannot feed back on itself. Sparse
+    // genomes, and genomes with no genes called yet, keep the full repeat null; families in gene-dense genomes survive.
+    auto repeat_null_weight = [&](const std::vector<PredictedGene>& gs, const std::vector<DecodeTask>& decoded) -> double {
+        std::vector<std::vector<std::pair<uint32_t, uint32_t>>> cds(NC);
+        for (const auto& g : gs) for (const auto& ex : g.exons) cds[ctg_idx_map.at(g.chrom)].push_back(ex);
+        for (auto& v : cds) std::sort(v.begin(), v.end());
+        size_t n_cod = 0, n_all = 0;
+        for (const auto& tk : decoded) {
+            if (tk.is_minus) continue;
+            const auto& sq = contigs[tk.ci].seq;
+            const auto& dr = drep_plus[tk.ci];
+            const auto& v = cds[tk.ci];
+            size_t vi = 0;
+            uint32_t end = 0; // end of the coding interval covering or preceding p
+            for (size_t p = tk.keep_lo; p < std::min(tk.keep_hi, sq.size()); ++p) {
+                while (vi < v.size() && v[vi].first <= p) end = std::max(end, v[vi++].second);
+                if (sq[p] >= 4 || (dr[p] & 1u)) continue;
+                ++n_all;
+                n_cod += (p < end);
+            }
+        }
+        return (n_cod > 0) ? std::min(1.0, double(n_all - n_cod) / double(n_cod)) : 1.0;
+    };
 
     // 3. Stage 1: Two-fold out-of-fold splicing regime selection
     IntronModel im;
@@ -2664,6 +2705,10 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         im.enabled = false;
         im.log_overlap_prior = -1.8;
         bnd.allow_alt_starts = true;
+        if (cfg.gcode_table == 0 && gcode.table_id == 1) { // same codons as Table 1; ATG, GTG and TTG all initiate with Met
+            gcode = GeneticCode::from_table(11);
+            diag.genetic_code = 11;
+        }
     }
     const bool operon_ov = !splicing_on;
 
@@ -2726,6 +2771,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     for (int it = 0; it < cfg.max_em_iters; ++it) {
         bool use_iir_now = (it >= 2);
         bool mea_now = (!stratified_em && splicing_on && it == cfg.max_em_iters - 1 && bnd.donor_cal.fitted && bnd.acc_cal.fitted);
+        repeat_weight = repeat_null_weight(cur_genes, em_tasks);
         auto [genes_it, tot_sc] = decode_tasks(em_tasks, cod_model, bnd, im, operon_ov, use_iir_now, mea_now);
         if (mea_now) ran_final_mea = true;
         diag.em_iters_run = it + 1;
@@ -3067,6 +3113,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     }
 
     // If EM ran on a stratified subsample (>150 Mb), run ONE final full-genome streaming decode pass now!
+    repeat_weight = repeat_null_weight(cur_genes, em_tasks);
     if (ub.active || stratified_em || (splicing_on && !ran_final_mea && bnd.donor_cal.fitted && bnd.acc_cal.fitted)) {
         auto [full_genes, _fsc] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
         cur_genes = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes)));
@@ -3813,6 +3860,15 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             // Symmetric Stage-3 dinucleotide-shuffled decoy scoring reusing the exact dslices written to decoy_slices.fa
             double tau_u = 1e9;
             decoy_hits = score_decoys(ub);
+            if (!has_global_coding) {
+                // Codon bias alone could not show that this genome encodes proteins. The network may: total gene score
+                // without reads or homology, less 1.5 times the shuffled control's as in Stage 0, must reach the
+                // genome-wide Kraft bound for one gene. One strong gene or several weaker ones can carry it.
+                double net_gain = 0.0;
+                for (const auto& g : cur_u) net_gain += g.score_nats - g.evidence_nats;
+                for (const auto& d : decoy_hits) net_gain -= 1.5 * d.w * d.sc;
+                has_global_coding = (net_gain >= min_ev_floor);
+            }
             filter_spatial_fdr(cur_u, decoy_hits, out.genes, tau_u, cfg.fdr_q);
             cur_genes = std::move(cur_u);
             tau_decoy = tau_u;

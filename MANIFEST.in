@@ -1,3 +1,4 @@
 include LICENSE CITATION.cff README.md benchmarks/reproduce.py
 recursive-include src/scansion/_core *.hpp *.cpp
+recursive-include tests *.py *.gz
 prune src/scansion/bin
