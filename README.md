@@ -1,5 +1,7 @@
 # SCANSION
 
+Part of [Panbiota](https://github.com/openevidence/panbiota) — OpenEvidence's open-source computational biology stack.
+
 SCANSION predicts protein-coding genes directly from a genome FASTA file, with no species training and no tuning knobs.
 
 The same command annotates bacteria, archaea, fungi, protists, plants, and animals. It detects whether a genome uses introns and which genetic code it translates (codes 1, 4, 6, or 11). Sequence alone is enough, and you can add RNA-seq splice junctions, proteins from other species, or single-cell expression files when you have them.
