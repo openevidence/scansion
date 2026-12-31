@@ -1,0 +1,446 @@
+accession	species	genus	family	order	class	phylum	clade	genetic_code	genome_mb	protein_coding_genes	assembly_level
+GCF_000002515.2	Kluyveromyces lactis	Kluyveromyces	Saccharomycetaceae	Saccharomycetales	Saccharomycetes	Ascomycota	fungi	1	10.689	5084	Complete Genome
+GCF_000002595.2	Chlamydomonas reinhardtii	Chlamydomonas	Chlamydomonadaceae	Chlamydomonadales	Chlorophyceae	Chlorophyta	land_plant	1	111.098	17742	Chromosome
+GCF_000002865.3	Monosiga brevicollis	Monosiga	Salpingoecidae	Craspedida	Choanoflagellata		protist	1	41.633	9202	Scaffold
+GCF_000002995.4	Brugia malayi	Brugia	Onchocercidae	Rhabditida	Chromadorea	Nematoda	invertebrate	1	87.156	10905	Scaffold
+GCF_000003195.3	Sorghum bicolor	Sorghum	Poaceae	Poales	Magnoliopsida	Streptophyta	land_plant	1	708.735	28236	Chromosome
+GCF_000004825.1	Heterostelium album	Heterostelium	Acytosteliaceae	Acytosteliales	Eumycetozoa	Evosea	protist	1	32.970	12367	Scaffold
+GCF_000004985.1	Naegleria gruberi	Naegleria	Naegleriidae	Acrasida	Eutetramitea	Heterolobosea	protist	1	40.964	15709	Scaffold
+GCF_000006405.1	Perkinsus marinus	Perkinsus	Perkinsidae	Perkinsida		Perkinsozoa	protist	1	86.605	23474	Scaffold
+GCF_000011125.1	Aeropyrum pernix	Aeropyrum	Acidilobaceae	Acidilobales	Thermoprotei	Thermoproteota	prokaryote	11	1.670	1704	Complete Genome
+GCF_000011325.1	Corynebacterium glutamicum	Corynebacterium	Corynebacteriaceae	Mycobacteriales	Actinomycetes	Actinomycetota	prokaryote	11	3.309	2948	Complete Genome
+GCF_000012325.1	Colwellia psychrerythraea	Colwellia	Colwelliaceae	Alteromonadales	Gammaproteobacteria	Pseudomonadota	prokaryote	11	5.373	4425	Complete Genome
+GCF_000013145.1	Ehrlichia chaffeensis	Ehrlichia	Anaplasmataceae	Rickettsiales	Alphaproteobacteria	Pseudomonadota	prokaryote	11	1.176	914	Complete Genome
+GCF_000016525.1	Methanobrevibacter smithii	Methanobrevibacter	Methanobacteriaceae	Methanobacteriales	Methanobacteria	Methanobacteriota	prokaryote	11	1.853	1748	Complete Genome
+GCF_000019345.1	Ureaplasma parvum	Ureaplasma	Mycoplasmoidaceae	Mycoplasmoidales		Mycoplasmatota	prokaryote	4	0.752	606	Complete Genome
+GCF_000024225.1	Lancefieldella parvula	Lancefieldella	Atopobiaceae	Coriobacteriales	Coriobacteriia	Actinomycetota	prokaryote	11	1.544	1358	Complete Genome
+GCF_000090985.2	Micromonas commoda	Micromonas	Mamiellaceae	Mamiellales	Mamiellophyceae	Chlorophyta	land_plant	1	20.989	10049	Complete Genome
+GCF_000091205.1	Cyanidioschyzon merolae	Cyanidioschyzon	Cyanidiaceae	Cyanidiales	Bangiophyceae	Rhodophyta	protist	1	16.547	4803	Complete Genome
+GCF_000091225.2	Encephalitozoon cuniculi	Encephalitozoon	Unikaryonidae	Apansporoblastina		Microsporidia	fungi	1	2.498	2122	Chromosome
+GCF_000092065.1	Ostreococcus sp. 'lucimarinus'	Ostreococcus	Bathycoccaceae	Mamiellales	Mamiellophyceae	Chlorophyta	land_plant	1	13.205	7603	Complete Genome
+GCF_000142905.1	Thecamonas trahens	Thecamonas	Apusomonadidae	Apusomonadida			protist	1	28.681	10515	Scaffold
+GCF_000142945.1	Phytophthora infestans	Phytophthora	Peronosporaceae	Peronosporales	Peronosporomycetes	Oomycota	protist	1	228.544	17797	Scaffold
+GCF_000143415.4	Selaginella moellendorffii	Selaginella	Selaginellaceae	Selaginellales	Lycopodiopsida	Streptophyta	land_plant	1	212.315	33936	Scaffold
+GCF_000143535.2	Botrytis cinerea	Botrytis	Sclerotiniaceae	Helotiales	Leotiomycetes	Ascomycota	fungi	1	42.630	11698	Complete Genome
+GCF_000147415.1	Chlorella variabilis	Chlorella	Chlorellaceae	Chlorellales	Trebouxiophyceae	Chlorophyta	land_plant	1	46.160	9780	Scaffold
+GCF_000149245.1	Cryptococcus neoformans	Cryptococcus	Cryptococcaceae	Tremellales	Tremellomycetes	Basidiomycota	fungi	1	18.891	6975	Chromosome
+GCF_000149305.1	Rhizopus delemar	Rhizopus	Rhizopodaceae	Mucorales	Mucoromycetes	Mucoromycota	fungi	1	46.087	17459	Scaffold
+GCF_000149405.2	Thalassiosira pseudonana	Thalassiosira	Thalassiosiraceae	Thalassiosirales	Thalassiosirophyceae	Bacillariophyta	protist	1	32.437	11672	Chromosome
+GCF_000149755.1	Phytophthora sojae	Phytophthora	Peronosporaceae	Peronosporales	Peronosporomycetes	Oomycota	protist	1	82.598	26489	Scaffold
+GCF_000150275.1	Trichoplax adhaerens	Trichoplax	Trichoplacidae	Trichoplacea	Uniplacotomia	Placozoa	invertebrate	1	105.632	11304	Scaffold
+GCF_000150955.2	Phaeodactylum tricornutum	Phaeodactylum	Neidiaceae	Surirellales	Bacillariophyceae	Bacillariophyta	protist	1	27.451	10392	Chromosome
+GCF_000151265.4	Micromonas pusilla	Micromonas	Mamiellaceae	Mamiellales	Mamiellophyceae	Chlorophyta	land_plant	1	21.958	10233	Scaffold
+GCF_000151545.1	Saprolegnia parasitica	Saprolegnia	Saprolegniaceae	Saprolegniales	Saprolegniomycetes	Oomycota	protist	1	53.093	20121	Scaffold
+GCF_000151665.1	Blastocystis hominis	Blastocystis	Blastocystidae	Opalinata	Bigyra		protist	1	18.817	6020	Scaffold
+GCF_000165345.1	Cryptosporidium parvum	Cryptosporidium	Cryptosporidiidae	Eucoccidiorida	Conoidasida	Apicomplexa	protist	1	9.102	3805	Chromosome
+GCF_000165365.1	Theileria parva	Theileria	Theileriidae	Piroplasmida	Aconoidasida	Apicomplexa	protist	1	8.308	4046	Chromosome
+GCF_000181795.1	Trichinella spiralis	Trichinella	Trichinellidae	Trichinellida	Enoplea	Nematoda	invertebrate	1	63.525	16380	Scaffold
+GCF_000182565.1	Spizellomyces punctatus	Spizellomyces	Spizellomycetaceae	Spizellomycetales	Chytridiomycetes	Chytridiomycota	fungi	1	24.131	8950	Scaffold
+GCF_000182965.3	Candida albicans	Candida	Debaryomycetaceae	Serinales	Pichiomycetes	Ascomycota	fungi	12	14.283	6030	Chromosome
+GCF_000186865.1	Aureococcus anophagefferens	Aureococcus	Pelagomonadaceae	Pelagomonadales	Pelagophyceae		protist	1	56.661	11520	Scaffold
+GCF_000192795.1	Vavraia culicis	Vavraia	Pleistophoridae			Microsporidia	fungi	1	6.119	2773	Scaffold
+GCF_000195915.1	Thermoplasma acidophilum	Thermoplasma	Thermoplasmataceae	Thermoplasmatales	Thermoplasmata	Thermoplasmatota	prokaryote	11	1.565	1540	Complete Genome
+GCF_000203795.2	Batrachochytrium dendrobatidis	Batrachochytrium		Rhizophydiales	Chytridiomycetes	Chytridiomycota	fungi	1	23.811	8386	Scaffold
+GCF_000203815.1	Cavenderia fasciculata	Cavenderia	Cavenderiaceae	Acytosteliales	Eumycetozoa	Evosea	protist	1	31.019	12135	Scaffold
+GCF_000208865.1	Neospora caninum	Neospora	Sarcocystidae	Eucoccidiorida	Conoidasida	Apicomplexa	protist	1	57.547	6933	Chromosome
+GCF_000209065.1	Trypanosoma cruzi	Trypanosoma	Trypanosomatidae	Trypanosomatida	Kinetoplastea	Euglenozoa	protist	1	89.937	19607	Scaffold
+GCF_000210295.1	Trypanosoma brucei	Trypanosoma	Trypanosomatidae	Trypanosomatida	Kinetoplastea	Euglenozoa	protist	1	22.148	9821	Chromosome
+GCF_000214015.3	Ostreococcus tauri	Ostreococcus	Bathycoccaceae	Mamiellales	Mamiellophyceae	Chlorophyta	land_plant	1	12.917	7765	Chromosome
+GCF_000220395.1	Ichthyophthirius multifiliis	Ichthyophthirius	Ophryoglenina	Hymenostomatida	Oligohymenophorea	Ciliophora	protist	6	48.800	8056	Scaffold
+GCF_000226095.1	Thermothelomyces thermophilus	Thermothelomyces	Chaetomiaceae	Sordariales	Sordariomycetes	Ascomycota	fungi	1	38.744	9097	Complete Genome
+GCF_000237925.1	Schistosoma mansoni	Schistosoma	Schistosomatidae	Strigeidida	Trematoda	Platyhelminthes	invertebrate	1	364.518	10711	Chromosome
+GCF_000240725.1	Microchloropsis gaditana	Microchloropsis	Monodopsidaceae	Eustigmatales	Eustigmatophyceae		protist	1	33.987	3461	Scaffold
+GCF_000258705.1	Coccomyxa subellipsoidea	Coccomyxa	Coccomyxaceae		Trebouxiophyceae	Chlorophyta	land_plant	1	48.827	9834	Contig
+GCF_000264905.1	Stereum hirsutum	Stereum	Stereaceae	Russulales	Agaricomycetes	Basidiomycota	fungi	1	46.512	14062	Scaffold
+GCF_000277815.2	Encephalitozoon hellem	Encephalitozoon	Unikaryonidae			Microsporidia	fungi	1	2.252	1928	Chromosome
+GCF_000300575.1	Agaricus bisporus	Agaricus	Agaricaceae	Agaricales	Agaricomycetes	Basidiomycota	fungi	1	30.234	10444	Scaffold
+GCF_000313135.1	Acanthamoeba castellanii	Acanthamoeba	Acanthamoebidae	Longamoebia		Discosea	protist	1	42.020	14968	Scaffold
+GCF_000313525.1	Fibroporia radiculosa	Fibroporia	Fibroporiaceae	Polyporales	Agaricomycetes	Basidiomycota	fungi	1	28.378	9184	Scaffold
+GCF_000315625.1	Guillardia theta	Guillardia	Geminigeraceae	Pyrenomonadales	Cryptophyceae		protist	1	87.145	24798	Scaffold
+GCF_000326865.2	Helobdella robusta	Helobdella	Glossiphoniidae	Rhynchobdellida	Clitellata	Annelida	invertebrate	1	235.050	23368	Scaffold
+GCF_000341285.1	Galdieria sulphuraria	Galdieria	Galdieriaceae	Galdieriales	Bangiophyceae	Rhodophyta	protist	1	13.712	6594	Scaffold
+GCF_000372725.1	Emiliania huxleyi	Emiliania	Noelaerhabdaceae	Isochrysidales		Haptophyta	protist	1	167.676	38544	Scaffold
+GCF_000388065.1	Fonticula alba	Fonticula	Fonticulaceae	Rotosphaerida			protist	1	31.217	5901	Scaffold
+GCF_000442705.2	Elaeis guineensis	Elaeis	Arecaceae	Arecales	Magnoliopsida	Streptophyta	land_plant	1	1841.923	28077	Chromosome
+GCF_000463585.1	Tarenaya hassleriana	Tarenaya	Cleomaceae	Brassicales	Magnoliopsida	Streptophyta	land_plant	1	249.930	27396	Scaffold
+GCF_000473995.1	Clostridium saccharobutylicum	Clostridium	Clostridiaceae	Eubacteriales	Clostridia	Bacillota	prokaryote	11	5.108	4330	Complete Genome
+GCF_000485595.1	Priapulus caudatus	Priapulus	Priapulidae	Priapulimorphida	Priapulimorpha	Priapulida	invertebrate	1	511.723	15101	Scaffold
+GCF_000497125.1	Spironucleus salmonicida	Spironucleus	Hexamitidae	Diplomonadida		Fornicata	protist	6	14.546	8667	Chromosome
+GCF_000499425.1	Eimeria acervulina	Eimeria	Eimeriidae	Eucoccidiorida	Conoidasida	Apicomplexa	protist	1	45.831	6867	Scaffold
+GCF_000507245.1	Salinispira pacifica	Salinispira	Spirochaetaceae	Spirochaetales	Spirochaetia	Spirochaetota	prokaryote	11	3.783	3213	Complete Genome
+GCF_000512605.2	Kwoniella pini	Kwoniella	Cryptococcaceae	Tremellales	Tremellomycetes	Basidiomycota	fungi	1	20.887	7809	Complete Genome
+GCF_000520075.1	Aphanomyces astaci	Aphanomyces	Verrucalvaceae	Saprolegniales	Saprolegniomycetes	Oomycota	protist	1	75.844	19119	Scaffold
+GCF_000524195.1	Echinococcus granulosus	Echinococcus	Taeniidae	Cyclophyllidea	Cestoda	Platyhelminthes	invertebrate	1	110.838	11319	Scaffold
+GCF_000611645.1	Monoraphidium neglectum	Monoraphidium	Selenastraceae	Sphaeropleales	Chlorophyceae	Chlorophyta	land_plant	1	69.483	16755	Scaffold
+GCF_000708205.1	Mixia osmundae	Mixia	Mixiaceae	Mixiales	Mixiomycetes	Basidiomycota	fungi	1	13.634	6838	Scaffold
+GCF_000711695.1	Tilletiaria anomala	Tilletiaria	Tilletiariaceae	Georgefischeriales	Exobasidiomycetes	Basidiomycota	fungi	1	18.704	6805	Contig
+GCF_000715075.1	Nicotiana tabacum	Nicotiana	Solanaceae	Solanales	Magnoliopsida	Streptophyta	land_plant	1	3995.640	60381	Chromosome
+GCF_000715545.1	Opisthorchis viverrini	Opisthorchis	Opisthorchiidae	Opisthorchiida	Trematoda	Platyhelminthes	invertebrate	1	620.453	16356	Scaffold
+GCF_000733215.1	Auxenochlorella protothecoides	Auxenochlorella	Chlorellaceae	Chlorellales	Trebouxiophyceae	Chlorophyta	land_plant	1	22.925	7010	Scaffold
+GCF_000740895.1	Theileria orientalis	Theileria	Theileriidae	Piroplasmida	Aconoidasida	Apicomplexa	protist	1	8.984	4002	Chromosome
+GCF_000787575.1	Acytostelium subglobosum	Acytostelium	Acytosteliaceae	Acytosteliales	Eumycetozoa	Evosea	protist	1	31.003	12682	Scaffold
+GCF_000800395.1	Deinococcus radiopugnans	Deinococcus	Deinococcaceae	Deinococcales	Deinococci	Deinococcota	prokaryote	11	3.531	3314	Complete Genome
+GCF_000803265.1	Ordospora colligata	Ordospora	Ordosporidae			Microsporidia	fungi	1	2.291	1820	Contig
+GCF_000875775.1	Nitrosopumilus piranensis	Nitrosopumilus	Nitrosopumilaceae	Nitrosopumilales	Nitrososphaeria	Nitrososphaerota	prokaryote	11	1.713	2107	Complete Genome
+GCF_000981445.1	Babesia bigemina	Babesia	Babesiidae	Piroplasmida	Aconoidasida	Apicomplexa	protist	1	13.841	5069	Chromosome
+GCF_001029265.1	Spiroplasma eriocheiris	Spiroplasma	Spiroplasmataceae	Entomoplasmatales	Mollicutes	Mycoplasmatota	prokaryote	4	1.366	1228	Complete Genome
+GCF_001040885.1	Strongyloides ratti	Strongyloides	Strongyloididae	Rhabditida	Chromadorea	Nematoda	invertebrate	1	43.150	12445	Chromosome
+GCF_001186125.1	Sphaeroforma arctica	Sphaeroforma		Ichthyophonida	Ichthyosporea		protist	1	121.588	18213	Scaffold
+GCF_001278055.1	Desulfuromonas soudanensis	Desulfuromonas	Desulfuromonadaceae	Desulfuromonadales	Desulfuromonadia	Thermodesulfobacteriota	prokaryote	11	3.959	3519	Complete Genome
+GCF_001293395.1	Leptomonas pyrrhocoris	Leptomonas	Trypanosomatidae	Trypanosomatida	Kinetoplastea	Euglenozoa	protist	1	30.380	9872	Scaffold
+GCF_001305595.1	Azospirillum thiophilum	Azospirillum	Azospirillaceae	Rhodospirillales	Alphaproteobacteria	Pseudomonadota	prokaryote	11	7.609	6611	Complete Genome
+GCF_001477535.1	Pneumocystis jirovecii	Pneumocystis	Pneumocystaceae	Pneumocystales	Pneumocystomycetes	Ascomycota	fungi	1	8.396	3761	Contig
+GCF_001540865.1	Ananas comosus	Ananas	Bromeliaceae	Poales	Magnoliopsida	Streptophyta	land_plant	1	381.896	22251	Chromosome
+GCF_001619985.1	Xylona heveae	Xylona	Xylonaceae	Xylonales	Xylonomycetes	Ascomycota	fungi	1	24.338	8201	Scaffold
+GCF_001625215.2	Daucus carota	Daucus	Apiaceae	Apiales	Magnoliopsida	Streptophyta	land_plant	1	440.713	33079	Chromosome
+GCF_001633185.2	Quercus lobata	Quercus	Fagaceae	Fagales	Magnoliopsida	Streptophyta	land_plant	1	845.947	36711	Chromosome
+GCF_001638985.1	Phycomyces blakesleeanus	Phycomyces	Phycomycetaceae	Mucorales	Mucoromycetes	Mucoromycota	fungi	1	53.939	16542	Scaffold
+GCF_001640025.1	Sugiyamaella lignohabitans	Sugiyamaella	Trichomonascaceae	Dipodascales	Dipodascomycetes	Ascomycota	fungi	1	15.938	5128	Complete Genome
+GCF_001643675.1	Monocercomonoides exilis	Monocercomonoides	Polymastigidae	Oxymonadida		Preaxostyla	protist	1	82.301	18146	Contig
+GCF_001659605.2	Manihot esculenta	Manihot	Euphorbiaceae	Malpighiales	Magnoliopsida	Streptophyta	land_plant	1	639.587	29735	Chromosome
+GCF_001661255.1	Hansenula anomala	Hansenula	Wickerhamomycetaceae	Phaffomycetales	Saccharomycetes	Ascomycota	fungi	1	14.146	6417	Scaffold
+GCF_001661265.1	Saitoella complicata	Saitoella	Saitoellaceae	Saitoellales	Saitoellomycetes	Ascomycota	fungi	1	14.136	7023	Scaffold
+GCF_001661345.1	Ascoidea rubescens	Ascoidea	Ascoideaceae	Ascoideales	Saccharomycetes	Ascomycota	fungi	12	17.504	6785	Scaffold
+GCF_001692895.1	Cenococcum geophilum	Cenococcum	Gloniaceae	Gloniales	Dothideomycetes	Ascomycota	fungi	1	177.557	14695	Scaffold
+GCF_001723175.1	Penicillium oxalicum	Penicillium	Aspergillaceae	Eurotiales	Eurotiomycetes	Ascomycota	fungi	1	30.796	9720	Chromosome
+GCF_001761485.1	Yarrowia lipolytica	Yarrowia		Dipodascales	Dipodascomycetes	Ascomycota	fungi	1	20.500	7918	Complete Genome
+GCF_001839685.1	Tritrichomonas foetus	Tritrichomonas	Tritrichomonadidae	Tritrichomonadida		Parabasalia	protist	1	67.585	25030	Scaffold
+GCF_001876935.1	Asparagus officinalis	Asparagus	Asparagaceae	Asparagales	Magnoliopsida	Streptophyta	land_plant	1	1187.538	26460	Chromosome
+GCF_001886855.1	Spiroplasma citri	Spiroplasma	Spiroplasmataceae	Entomoplasmatales	Mollicutes	Mycoplasmatota	prokaryote	4	1.641	1987	Complete Genome
+GCF_002080475.1	Andreesenella formicacetica	Andreesenella	Natronincolaceae	Peptostreptococcales	Clostridia	Bacillota	prokaryote	11	4.587	4159	Complete Genome
+GCF_002105105.1	Protomyces lactucae-debilis	Protomyces	Protomycetaceae	Taphrinales	Taphrinomycetes	Ascomycota	fungi	1	12.929	6722	Contig
+GCF_002162375.1	Oleiphilus messinensis	Oleiphilus	Oleiphilaceae	Oceanospirillales	Gammaproteobacteria	Pseudomonadota	prokaryote	11	6.379	5417	Complete Genome
+GCF_002220235.1	Bathycoccus prasinos	Bathycoccus	Bathycoccaceae	Mamiellales	Mamiellophyceae	Chlorophyta	land_plant	1	14.958	7900	Chromosome
+GCF_002263795.3	Bos taurus	Bos	Bovidae	Artiodactyla	Mammalia	Chordata	vertebrate	1	2770.670	21667	Chromosome
+GCF_002563875.1	Besnoitia besnoiti	Besnoitia	Sarcocystidae	Eucoccidiorida	Conoidasida	Apicomplexa	protist	1	58.811	8220	Chromosome
+GCF_002706865.3	Spodoptera litura	Spodoptera	Noctuidae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	429.391	15462	Chromosome
+GCF_002742605.1	Olea europaea	Olea	Oleaceae	Lamiales	Magnoliopsida	Streptophyta	land_plant	1	1140.989	40126	Chromosome
+GCF_002804005.1	Williamsoniiplasma somnilux	Williamsoniiplasma		Entomoplasmatales	Mollicutes	Mycoplasmatota	prokaryote	4	0.868	724	Complete Genome
+GCF_002804205.1	Entomoplasma freundtii	Entomoplasma	Entomoplasmataceae	Entomoplasmatales	Mollicutes	Mycoplasmatota	prokaryote	4	0.838	694	Complete Genome
+GCF_002870075.5	Lactuca sativa	Lactuca	Asteraceae	Asterales	Magnoliopsida	Streptophyta	land_plant	1	2601.099	35338	Complete Genome
+GCF_002922805.2	Oryzias melastigma	Oryzias	Adrianichthyidae	Beloniformes	Actinopteri	Chordata	vertebrate	1	778.687	23519	Chromosome
+GCF_003054445.1	Pichia kudriavzevii	Pichia	Pichiaceae	Pichiales	Pichiomycetes	Ascomycota	fungi	1	10.813	5139	Complete Genome
+GCF_003054475.1	Nodularia spumigena	Nodularia	Nodulariaceae	Nostocales	Cyanophyceae	Cyanobacteriota	prokaryote	11	5.387	4541	Complete Genome
+GCF_003290485.1	Malassezia restricta	Malassezia	Malasseziaceae	Malasseziales	Malasseziomycetes	Basidiomycota	fungi	1	7.331	4406	Complete Genome
+GCF_003573695.1	Papaver somniferum	Papaver	Papaveraceae	Ranunculales	Magnoliopsida	Streptophyta	land_plant	1	2715.377	63018	Chromosome
+GCF_003576645.1	Ipomoea triloba	Ipomoea	Convolvulaceae	Solanales	Magnoliopsida	Streptophyta	land_plant	1	461.827	30644	Chromosome
+GCF_003597395.2	Chelonoidis abingdonii	Chelonoidis	Testudinidae	Testudines		Chordata	vertebrate	1	2256.469	19060	Chromosome
+GCF_003676215.2	Rhopalosiphum maidis	Rhopalosiphum	Aphididae	Hemiptera	Insecta	Arthropoda	invertebrate	1	326.023	12060	Chromosome
+GCF_004011695.2	Ascochyta rabiei	Ascochyta	Didymellaceae	Pleosporales	Dothideomycetes	Ascomycota	fungi	1	40.847	11525	Complete Genome
+GCF_004027225.2	Strigops habroptila	Strigops	Psittacidae	Psittaciformes	Aves	Chordata	vertebrate	1	1148.598	16053	Chromosome
+GCF_004115215.2	Ornithorhynchus anatinus	Ornithorhynchus	Ornithorhynchidae	Monotremata	Mammalia	Chordata	vertebrate	1	1859.265	18152	Chromosome
+GCF_004115265.2	Rhinolophus ferrumequinum	Rhinolophus	Rhinolophidae	Chiroptera	Mammalia	Chordata	vertebrate	1	2075.769	19652	Chromosome
+GCF_004126475.2	Phyllostomus discolor	Phyllostomus	Phyllostomidae	Chiroptera	Mammalia	Chordata	vertebrate	1	2108.833	19754	Chromosome
+GCF_004210375.1	Tachypleus tridentatus	Tachypleus	Limulidae	Xiphosura	Merostomata	Arthropoda	invertebrate	1	2167.470	25878	Chromosome
+GCF_004353265.1	Vitis riparia	Vitis	Vitaceae	Vitales	Magnoliopsida	Streptophyta	land_plant	1	500.106	26189	Chromosome
+GCF_004359215.1	Bremia lactucae	Bremia	Peronosporaceae	Peronosporales	Peronosporomycetes	Oomycota	protist	1	115.936	9766	Chromosome
+GCF_005498985.1	Sporisorium graminicola	Sporisorium	Ustilaginaceae	Ustilaginales	Ustilaginomycetes	Basidiomycota	fungi	1	19.566	6591	Chromosome
+GCF_006535985.1	Synchytrium microbalum	Synchytrium	Synchytriaceae	Synchytriales	Chytridiomycetes	Chytridiomycota	fungi	1	26.244	6304	Scaffold
+GCF_007210705.1	Tigriopus californicus	Tigriopus	Harpacticidae	Harpacticoida	Copepoda	Arthropoda	invertebrate	1	191.143	15351	Chromosome
+GCF_007971525.1	Mucilaginibacter ginsenosidivorax	Mucilaginibacter	Sphingobacteriaceae	Sphingobacteriales	Sphingobacteriia	Bacteroidota	prokaryote	11	7.811	6376	Complete Genome
+GCF_007990345.1	Gossypium hirsutum	Gossypium	Malvaceae	Malvales	Magnoliopsida	Streptophyta	land_plant	1	2305.242	67584	Chromosome
+GCF_008403515.1	Naegleria fowleri	Naegleria	Naegleriidae	Acrasida	Eutetramitea	Heterolobosea	protist	1	29.500	13808	Scaffold
+GCF_008801925.2	Cupriavidus basilensis	Cupriavidus	Burkholderiaceae	Burkholderiales	Betaproteobacteria	Pseudomonadota	prokaryote	11	8.943	7929	Complete Genome
+GCF_009556855.1	Talaromyces marneffei	Talaromyces	Trichocomaceae	Eurotiales	Eurotiomycetes	Ascomycota	fungi	1	28.198	9994	Complete Genome
+GCF_009617815.1	Ciona robusta	Ciona	Cionidae	Phlebobranchia	Ascidiacea	Chordata	invertebrate	1	122.992	14255	Chromosome
+GCF_009730915.1	Dioscorea cayenensis	Dioscorea	Dioscoreaceae	Dioscoreales	Magnoliopsida	Streptophyta	land_plant	1	584.153	24562	Chromosome
+GCF_009769465.1	Tauraco erythrolophus	Tauraco	Musophagidae	Musophagiformes	Aves	Chordata	vertebrate	1	1252.272	15707	Chromosome
+GCF_009905375.1	Apium graveolens	Apium	Apiaceae	Apiales	Magnoliopsida	Streptophyta	land_plant	1	3332.578	44727	Chromosome
+GCF_010508875.1	Flavonifractor plautii	Flavonifractor	Oscillospiraceae	Eubacteriales	Clostridia	Bacillota	prokaryote	11	3.985	3841	Complete Genome
+GCF_011004875.1	Balearica regulorum	Balearica	Gruidae	Gruiformes	Aves	Chordata	vertebrate	1	1221.033	16191	Chromosome
+GCF_011074885.1	Brettanomyces bruxellensis	Brettanomyces	Pichiaceae	Pichiales	Pichiomycetes	Ascomycota	fungi	1	13.151	5243	Complete Genome
+GCF_011075055.1	Mangifera indica	Mangifera	Anacardiaceae	Sapindales	Magnoliopsida	Streptophyta	land_plant	1	391.962	32071	Chromosome
+GCF_011100685.1	Canis lupus	Canis	Canidae	Carnivora	Mammalia	Chordata	vertebrate	1	2481.983	21175	Chromosome
+GCF_011386835.1	Chrysemys picta	Chrysemys	Emydidae	Testudines		Chordata	vertebrate	1	2372.090	25216	Chromosome
+GCF_011745625.1	Cladosporium halotolerans	Cladosporium	Cladosporiaceae	Cladosporiales	Dothideomycetes	Ascomycota	fungi	1	27.913	9704	Scaffold
+GCF_012584515.1	Polaromonas vacuolata	Polaromonas	Comamonadaceae	Burkholderiales	Betaproteobacteria	Pseudomonadota	prokaryote	11	3.838	3382	Complete Genome
+GCF_013340765.1	Conexivisphaera calida	Conexivisphaera	Conexivisphaeraceae	Conexivisphaerales	Conexivisphaeria	Nitrososphaerota	prokaryote	11	1.594	1601	Complete Genome
+GCF_013388255.1	Methanolobus zinderi	Methanolobus	Methanosarcinaceae	Methanosarcinales	Methanomicrobia	Methanobacteriota	prokaryote	11	2.705	2637	Complete Genome
+GCF_013401445.1	Tripterygium wilfordii	Tripterygium	Celastraceae	Celastrales	Magnoliopsida	Streptophyta	land_plant	1	348.533	31432	Chromosome
+GCF_013402915.1	Zygotorulaspora mrakii	Zygotorulaspora	Saccharomycetaceae	Saccharomycetales	Saccharomycetes	Ascomycota	fungi	1	10.413	5038	Complete Genome
+GCF_013415905.1	Halosimplex pelagicum	Halosimplex	Haloarculaceae	Halobacteriales	Halobacteria	Methanobacteriota	prokaryote	11	5.199	5097	Complete Genome
+GCF_013426205.1	Metarhizium brunneum	Metarhizium	Clavicipitaceae	Hypocreales	Sordariomycetes	Ascomycota	fungi	1	37.772	11405	Complete Genome
+GCF_014529385.1	Adiantum capillus-veneris	Adiantum	Pteridaceae	Polypodiales	Polypodiopsida	Streptophyta	land_plant	1	4822.566	31630	Chromosome
+GCF_014633365.1	Diospyros lotus	Diospyros	Ebenaceae	Ericales	Magnoliopsida	Streptophyta	land_plant	1	630.099	24080	Chromosome
+GCF_015680905.1	Coptis chinensis	Coptis	Ranunculaceae	Ranunculales	Magnoliopsida	Streptophyta	land_plant	1	935.660	32840	Chromosome
+GCF_015852505.1	Tachyglossus aculeatus	Tachyglossus	Tachyglossidae	Monotremata	Mammalia	Chordata	vertebrate	1	2213.004	18929	Chromosome
+GCF_016086655.4	Lepeophtheirus salmonis	Lepeophtheirus	Caligidae	Siphonostomatoida	Copepoda	Arthropoda	invertebrate	1	647.091	13322	Chromosome
+GCF_016097725.1	Ips typographus	Ips	Curculionidae	Coleoptera	Insecta	Arthropoda	invertebrate	1	224.977	13153	Chromosome
+GCF_016509475.1	Prionailurus bengalensis	Prionailurus	Felidae	Carnivora	Mammalia	Chordata	vertebrate	1	2435.702	20003	Chromosome
+GCF_016767815.1	Penicillium digitatum	Penicillium	Aspergillaceae	Eurotiales	Eurotiomycetes	Ascomycota	fungi	1	26.337	9002	Complete Genome
+GCF_016906535.1	Rhizoctonia solani	Rhizoctonia	Ceratobasidiaceae	Cantharellales	Agaricomycetes	Basidiomycota	fungi	1	40.704	12301	Complete Genome
+GCF_017499595.1	Psilocybe cubensis	Psilocybe	Agrocybaceae	Agaricales	Agaricomycetes	Basidiomycota	fungi	1	46.389	13330	Chromosome
+GCF_017639655.2	Falco naumanni	Falco	Falconidae	Falconiformes	Aves	Chordata	vertebrate	1	1215.702	16083	Chromosome
+GCF_017918235.1	Porcisia hertigi	Porcisia	Trypanosomatidae	Trypanosomatida	Kinetoplastea	Euglenozoa	protist	1	34.959	7891	Chromosome
+GCF_017979445.1	Akebia trifoliata	Akebia	Lardizabalaceae	Ranunculales	Magnoliopsida	Streptophyta	land_plant	1	652.797	25221	Chromosome
+GCF_018143015.1	Lytechinus variegatus	Lytechinus	Toxopneustidae	Temnopleuroida	Echinoidea	Echinodermata	invertebrate	1	869.582	22667	Chromosome
+GCF_018416015.2	Coccidioides posadasii	Coccidioides	Onygenaceae	Onygenales	Eurotiomycetes	Ascomycota	fungi	1	28.193	8299	Complete Genome
+GCF_018687715.1	Carya illinoinensis	Carya	Juglandaceae	Fagales	Magnoliopsida	Streptophyta	land_plant	1	674.272	31494	Chromosome
+GCF_018924745.1	Marasmius oreades	Marasmius	Marasmiaceae	Agaricales	Agaricomycetes	Basidiomycota	fungi	1	44.306	13700	Chromosome
+GCF_019393635.1	Dromiciops gliroides	Dromiciops	Microbiotheriidae	Microbiotheria	Mammalia	Chordata	vertebrate	1	3303.200	21870	Chromosome
+GCF_019649055.1	Paramacrobiotus metropolitanus	Paramacrobiotus	Macrobiotidae	Parachela	Eutardigrada	Tardigrada	invertebrate	1	170.509	20465	Scaffold
+GCF_019914945.1	Typha latifolia	Typha	Typhaceae	Poales	Magnoliopsida	Streptophyta	land_plant	1	213.846	20341	Chromosome
+GCF_020360975.2	Hirsutella rhossiliensis	Hirsutella	Ophiocordycipitaceae	Hypocreales	Sordariomycetes	Ascomycota	fungi	1	80.503	13894	Complete Genome
+GCF_020379485.1	Brassica napus	Brassica	Brassicaceae	Brassicales	Magnoliopsida	Streptophyta	land_plant	1	1001.500	90897	Chromosome
+GCF_020509005.1	Fulvia fulva	Fulvia	Mycosphaerellaceae	Mycosphaerellales	Dothideomycetes	Ascomycota	fungi	1	67.169	14993	Complete Genome
+GCF_020520425.1	Spinacia oleracea	Spinacia	Amaranthaceae	Caryophyllales	Magnoliopsida	Streptophyta	land_plant	1	894.256	28771	Chromosome
+GCF_020623625.1	Saccharomycodes ludwigii	Saccharomycodes	Saccharomycodaceae	Saccharomycodales	Saccharomycetes	Ascomycota	fungi	1	12.500	5026	Chromosome
+GCF_020631705.1	Daphnia magna	Daphnia	Daphniidae	Diplostraca	Branchiopoda	Arthropoda	invertebrate	1	161.452	16891	Chromosome
+GCF_020647795.1	Trichoderma atroviride	Trichoderma	Hypocreaceae	Hypocreales	Sordariomycetes	Ascomycota	fungi	1	37.301	13127	Complete Genome
+GCF_020647865.1	Trichoderma asperellum	Trichoderma	Hypocreaceae	Hypocreales	Sordariomycetes	Ascomycota	fungi	1	37.545	11857	Complete Genome
+GCF_020740725.1	Corvus hawaiiensis	Corvus	Corvidae	Passeriformes	Aves	Chordata	vertebrate	1	1151.594	16414	Chromosome
+GCF_020906515.1	Vanrija pseudolonga	Vanrija	Trichosporonaceae	Trichosporonales	Tremellomycetes	Basidiomycota	fungi	1	24.922	9473	Complete Genome
+GCF_020921035.1	Rhodamnia argentea	Rhodamnia	Myrtaceae	Myrtales	Magnoliopsida	Streptophyta	land_plant	1	346.714	23574	Chromosome
+GCF_021018745.1	Gloeobacter morelensis	Gloeobacter	Gloeobacteraceae	Gloeobacterales	Cyanophyceae	Cyanobacteriota	prokaryote	11	5.102	4830	Complete Genome
+GCF_021464435.1	Cataglyphis hispanica	Cataglyphis	Formicidae	Hymenoptera	Insecta	Arthropoda	invertebrate	1	206.389	10468	Chromosome
+GCF_021919345.1	Paenarthrobacter nicotinovorans	Paenarthrobacter	Micrococcaceae	Micrococcales	Actinomycetes	Actinomycetota	prokaryote	11	4.481	4087	Complete Genome
+GCF_022201045.2	Citrus sinensis	Citrus	Rutaceae	Sapindales	Magnoliopsida	Streptophyta	land_plant	1	298.978	23556	Complete Genome
+GCF_022674245.1	Alicyclobacillus acidoterrestris	Alicyclobacillus	Alicyclobacillaceae	Caryophanales	Bacilli	Bacillota	prokaryote	11	4.347	4088	Complete Genome
+GCF_023169545.1	Nanobdella aerobiophila	Nanobdella	Nanobdellaceae	Nanobdellales	Nanobdellia	Nanobdellota	prokaryote	11	0.669	724	Complete Genome
+GCF_024166365.1	Elephas maximus	Elephas	Elephantidae	Proboscidea	Mammalia	Chordata	vertebrate	1	3401.247	21809	Chromosome
+GCF_024364675.1	Aethina tumida	Aethina	Nitidulidae	Coleoptera	Insecta	Arthropoda	invertebrate	1	259.968	13131	Chromosome
+GCF_024713945.1	Dermatophagoides farinae	Dermatophagoides	Pyroglyphidae	Sarcoptiformes	Arachnida	Arthropoda	invertebrate	1	62.428	10149	Chromosome
+GCF_025024155.1	Gamsiella multidivaricata	Gamsiella	Mortierellaceae	Mortierellales	Mortierellomycetes	Mortierellomycota	fungi	1	37.665	12215	Contig
+GCF_025024165.1	Kickxella alabastrina	Kickxella	Kickxellaceae	Kickxellales	Kickxellomycetes	Kickxellomycota	fungi	1	22.263	7284	Contig
+GCF_025177605.1	Cucumis melo	Cucumis	Cucurbitaceae	Cucurbitales	Magnoliopsida	Streptophyta	land_plant	1	438.252	20741	Chromosome
+GCF_025370935.1	Choristoneura fumiferana	Choristoneura	Tortricidae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	575.343	16888	Chromosome
+GCF_025399195.1	Umbelopsis ramanniana	Umbelopsis	Umbelopsidaceae	Umbelopsidales	Umbelopsidomycetes	Mucoromycota	fungi	1	23.077	9915	Scaffold
+GCF_025594145.1	Primulina tabacum	Primulina	Gesneriaceae	Lamiales	Magnoliopsida	Streptophyta	land_plant	1	800.977	32375	Chromosome
+GCF_025602895.1	Polychytrium aggregatum	Polychytrium		Polychytriales	Chytridiomycetes	Chytridiomycota	fungi	1	64.917	10669	Contig
+GCF_025839675.1	Candidatus Lokiarchaeum ossiferum	Candidatus Lokiarchaeum	Promethearchaeaceae	Promethearchaeales	Promethearchaeia	Promethearchaeota	prokaryote	11	6.035	5061	Complete Genome
+GCF_026151205.1	Bolinopsis microptera	Bolinopsis	Bolinopsidae	Lobata	Tentaculata	Ctenophora	invertebrate	1	265.435	14118	Chromosome
+GCF_026168435.1	Sesamum indicum	Sesamum	Pedaliaceae	Lamiales	Magnoliopsida	Streptophyta	land_plant	1	309.355	23943	Chromosome
+GCF_026210795.1	Rhizophagus irregularis	Rhizophagus	Glomeraceae	Glomerales	Glomeromycetes	Glomeromycota	fungi	1	146.773	30147	Chromosome
+GCF_026250525.1	Chondrinema litorale	Chondrinema	Flammeovirgaceae	Cytophagales	Cytophagia	Bacteroidota	prokaryote	11	10.142	8112	Complete Genome
+GCF_026262505.1	Trichomonas vaginalis	Trichomonas	Trichomonadidae	Trichomonadida		Parabasalia	protist	1	181.467	72290	Chromosome
+GCF_026914185.1	Puccinia triticina	Puccinia	Pucciniaceae	Pucciniales	Pucciniomycetes	Basidiomycota	fungi	1	122.824	12736	Complete Genome
+GCF_027409185.1	Cynocephalus volans	Cynocephalus	Cynocephalidae	Dermoptera	Mammalia	Chordata	vertebrate	1	2814.418	21694	Chromosome
+GCF_027475165.1	Benincasa hispida	Benincasa	Cucurbitaceae	Cucurbitales	Magnoliopsida	Streptophyta	land_plant	1	975.621	22517	Chromosome
+GCF_027887165.2	Monodelphis domestica	Monodelphis	Didelphidae	Didelphimorphia	Mammalia	Chordata	vertebrate	1	3586.167	21248	Chromosome
+GCF_027943255.1	Anastrepha obliqua	Anastrepha	Tephritidae	Diptera	Insecta	Arthropoda	invertebrate	1	836.742	14353	Chromosome
+GCF_028372415.1	Notamacropus eugenii	Notamacropus	Macropodidae	Diprotodontia	Mammalia	Chordata	vertebrate	1	3447.465	21604	Chromosome
+GCF_028453695.1	Augochlora pura	Augochlora	Halictidae	Hymenoptera	Insecta	Arthropoda	invertebrate	1	304.327	10638	Chromosome
+GCF_028554795.1	Sinohyriopsis cumingii	Sinohyriopsis	Unionidae	Unionida	Bivalvia	Mollusca	invertebrate	1	2905.009	27096	Chromosome
+GCF_028564815.1	Eubalaena glacialis	Eubalaena	Balaenidae	Artiodactyla	Mammalia	Chordata	vertebrate	1	2843.675	20149	Chromosome
+GCF_028583425.1	Eublepharis macularius	Eublepharis	Eublepharidae	Squamata	Lepidosauria	Chordata	vertebrate	1	2237.380	20469	Chromosome
+GCF_028641065.1	Leucoraja erinaceus	Leucoraja	Rajidae	Rajiformes	Chondrichthyes	Chordata	vertebrate	1	2190.845	18970	Chromosome
+GCF_029227915.1	Hydractinia symbiolongicarpus	Hydractinia	Hydractiniidae	Anthoathecata	Hydrozoa	Cnidaria	invertebrate	1	480.922	20492	Chromosome
+GCF_029298725.1	Gnatocerus cornutus	Gnatocerus	Tenebrionidae	Coleoptera	Insecta	Arthropoda	invertebrate	1	342.675	14694	Chromosome
+GCF_029339155.1	Prunus mume	Prunus	Rosaceae	Rosales	Magnoliopsida	Streptophyta	land_plant	1	237.836	23310	Chromosome
+GCF_029677425.1	Wolffia australiana	Wolffia	Araceae	Alismatales	Magnoliopsida	Streptophyta	land_plant	1	358.772	13704	Chromosome
+GCF_029873635.1	Malania oleifera	Malania	Ximeniaceae	Santalales	Magnoliopsida	Streptophyta	land_plant	1	1494.425	20699	Chromosome
+GCF_029961685.1	Aristolochia californica	Aristolochia	Aristolochiaceae	Piperales	Magnoliopsida	Streptophyta	land_plant	1	661.636	24584	Scaffold
+GCF_029962835.1	Magnolia sinica	Magnolia	Magnoliaceae	Magnoliales	Magnoliopsida	Streptophyta	land_plant	1	1838.579	27846	Chromosome
+GCF_030253575.1	Rhododendron vialii	Rhododendron	Ericaceae	Ericales	Magnoliopsida	Streptophyta	land_plant	1	532.734	30067	Chromosome
+GCF_030267445.1	Bombyx mandarina	Bombyx	Bombycidae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	419.603	13230	Chromosome
+GCF_030272615.1	Cryptomeria japonica	Cryptomeria	Cupressaceae	Cupressales	Pinopsida	Streptophyta	land_plant	1	9046.532	41227	Chromosome
+GCF_030445035.2	Dasypus novemcinctus	Dasypus	Dasypodidae	Cingulata	Mammalia	Chordata	vertebrate	1	3610.535	21697	Chromosome
+GCF_030686135.1	Camelina sativa	Camelina	Brassicaceae	Brassicales	Magnoliopsida	Streptophyta	land_plant	1	679.630	82151	Chromosome
+GCF_030704535.1	Vitis vinifera	Vitis	Vitaceae	Vitales	Magnoliopsida	Streptophyta	land_plant	1	494.873	25187	Complete Genome
+GCF_030867095.1	Alligator mississippiensis	Alligator	Alligatoridae	Crocodylia		Chordata	vertebrate	1	2346.779	20269	Chromosome
+GCF_030867145.1	Opisthocomus hoazin	Opisthocomus	Opisthocomidae	Opisthocomiformes	Aves	Chordata	vertebrate	1	1482.460	16456	Chromosome
+GCF_030987335.1	Cornus florida	Cornus	Cornaceae	Cornales	Magnoliopsida	Streptophyta	land_plant	1	1253.041	33670	Scaffold
+GCF_031021105.1	Erythrolamprus reginae	Erythrolamprus	Dipsadidae	Squamata	Lepidosauria	Chordata	vertebrate	1	1964.049	19996	Chromosome
+GCF_031199375.1	Lysobacter yananisis	Lysobacter	Lysobacteraceae	Lysobacterales	Gammaproteobacteria	Pseudomonadota	prokaryote	11	6.156	5148	Complete Genome
+GCF_031755915.1	Ziziphus jujuba	Ziziphus	Rhamnaceae	Rosales	Magnoliopsida	Streptophyta	land_plant	1	393.333	25203	Complete Genome
+GCF_031761385.1	Necator americanus	Necator	Ancylostomatidae	Rhabditida	Chromadorea	Nematoda	invertebrate	1	234.457	26579	Chromosome
+GCF_032062135.1	Pyxicephalus adspersus	Pyxicephalus	Pyxicephalidae	Anura	Amphibia	Chordata	vertebrate	1	1440.301	19416	Chromosome
+GCF_032118995.1	Asterias amurensis	Asterias	Asteriidae	Forcipulatida	Asteroidea	Echinodermata	invertebrate	1	491.537	16932	Chromosome
+GCF_032362555.1	Amyelois transitella	Amyelois	Pyralidae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	327.377	13876	Complete Genome
+GCF_032854445.1	Liolophura sinensis	Liolophura	Chitonidae	Chitonida	Polyplacophora	Mollusca	invertebrate	1	609.496	17422	Chromosome
+GCF_032884065.1	Artemia franciscana	Artemia	Artemiidae	Anostraca	Branchiopoda	Arthropoda	invertebrate	1	1270.722	15504	Chromosome
+GCF_033097365.1	Actinoplanes sichuanensis	Actinoplanes	Micromonosporaceae	Micromonosporales	Actinomycetes	Actinomycetota	prokaryote	11	12.144	10913	Complete Genome
+GCF_033473495.1	Cercospora beticola	Cercospora	Mycosphaerellaceae	Mycosphaerellales	Dothideomycetes	Ascomycota	fungi	1	36.074	13144	Complete Genome
+GCF_033870435.1	Sordaria macrospora	Sordaria	Sordariaceae	Sordariales	Sordariomycetes	Ascomycota	fungi	1	39.445	10309	Complete Genome
+GCF_033958435.1	Carettochelys insculpta	Carettochelys	Carettochelyidae	Testudines		Chordata	vertebrate	1	2180.317	18883	Chromosome
+GCF_034447905.1	Colletotrichum destructivum	Colletotrichum	Glomerellaceae	Glomerellales	Sordariomycetes	Ascomycota	fungi	1	51.751	15627	Complete Genome
+GCF_034508935.2	Berghia stephanieae	Berghia	Aeolidiidae	Nudibranchia	Gastropoda	Mollusca	invertebrate	1	1120.414	21225	Chromosome
+GCF_035048745.1	Mucor velutinosus	Mucor	Mucoraceae	Mucorales	Mucoromycetes	Mucoromycota	fungi	1	40.195	13295	Contig
+GCF_035083965.1	Branchiostoma lanceolatum	Branchiostoma	Branchiostomatidae	Amphioxiformes	Leptocardii	Chordata	invertebrate	1	458.288	24436	Chromosome
+GCF_035222375.1	Podospora pseudocomata	Podospora	Podosporaceae	Sordariales	Sordariomycetes	Ascomycota	fungi	1	34.981	11321	Chromosome
+GCF_035582795.1	Mycteria americana	Mycteria	Ciconiidae	Ciconiiformes	Aves	Chordata	vertebrate	1	1348.543	16519	Chromosome
+GCF_035610405.1	Australozyma saopauloensis	Australozyma	Metschnikowiaceae	Serinales	Pichiomycetes	Ascomycota	fungi	12	12.068	4994	Complete Genome
+GCF_036172545.1	Culicoides brevitarsis	Culicoides	Ceratopogonidae	Diptera	Insecta	Arthropoda	invertebrate	1	129.493	11137	Chromosome
+GCF_036186465.1	Nesidiocoris tenuis	Nesidiocoris	Miridae	Hemiptera	Insecta	Arthropoda	invertebrate	1	265.555	11420	Chromosome
+GCF_036417535.1	Chlamydotis macqueenii	Chlamydotis	Otididae	Otidiformes	Aves	Chordata	vertebrate	1	1273.916	16567	Chromosome
+GCF_036630325.1	Vairimorpha necatrix	Vairimorpha	Nosematidae	Apansporoblastina		Microsporidia	fungi	1	15.005	3079	Complete Genome
+GCF_036711975.1	Onthophagus taurus	Onthophagus	Scarabaeidae	Coleoptera	Insecta	Arthropoda	invertebrate	1	290.855	14020	Chromosome
+GCF_036785885.1	Coffea arabica	Coffea	Rubiaceae	Gentianales	Magnoliopsida	Streptophyta	land_plant	1	1198.133	50280	Chromosome
+GCF_036872675.1	Lithohypha guttulata	Lithohypha	Trichomeriaceae	Chaetothyriales	Eurotiomycetes	Ascomycota	fungi	1	24.441	8740	Scaffold
+GCF_036884655.1	Musa acuminata	Musa	Musaceae	Zingiberales	Magnoliopsida	Streptophyta	land_plant	1	1533.734	91526	Chromosome
+GCF_036971445.1	Narcine bancroftii	Narcine	Narcinidae	Torpediniformes	Chondrichthyes	Chordata	vertebrate	1	3328.433	18559	Chromosome
+GCF_037038585.1	Patagioenas fasciata	Patagioenas	Columbidae	Columbiformes	Aves	Chordata	vertebrate	1	1454.324	17516	Chromosome
+GCF_037102585.1	Saccharomycopsis crataegensis	Saccharomycopsis	Saccharomycopsidaceae	Ascoideales	Saccharomycetes	Ascomycota	fungi	12	17.100	6419	Scaffold
+GCF_037176945.1	Latimeria chalumnae	Latimeria	Coelacanthidae	Coelacanthiformes		Chordata	vertebrate	1	2947.609	19735	Chromosome
+GCF_037325665.1	Littorina saxatilis	Littorina	Littorinidae	Littorinimorpha	Gastropoda	Mollusca	invertebrate	1	1256.192	27788	Chromosome
+GCF_037379345.1	Perna viridis	Perna	Mytilidae	Mytilida	Bivalvia	Mollusca	invertebrate	1	723.116	24439	Chromosome
+GCF_037392515.1	Haliotis asinina	Haliotis	Haliotidae	Lepetellida	Gastropoda	Mollusca	invertebrate	1	1143.435	26848	Chromosome
+GCF_037890685.1	Hydra vulgaris	Hydra	Hydridae	Anthoathecata	Hydrozoa	Cnidaria	invertebrate	1	834.212	21916	Complete Genome
+GCF_037893015.1	Macrotis lagotis	Macrotis	Peramelidae	Peramelemorphia	Mammalia	Chordata	vertebrate	1	3655.715	21156	Chromosome
+GCF_038048845.1	Mixophyes fleayi	Mixophyes	Limnodynastidae	Anura	Amphibia	Chordata	vertebrate	1	2969.628	21250	Chromosome
+GCF_038497915.1	Lipomyces doorenjongii	Lipomyces	Lipomycetaceae	Lipomycetales	Lipomycetes	Ascomycota	fungi	1	18.878	7319	Scaffold
+GCF_039555335.1	Amphiura filiformis	Amphiura	Amphiuridae	Amphilepidida	Ophiuroidea	Echinodermata	invertebrate	1	1570.979	30736	Chromosome
+GCF_039701765.1	Tetranychus urticae	Tetranychus	Tetranychidae	Trombidiformes	Arachnida	Arthropoda	invertebrate	1	89.256	11657	Chromosome
+GCF_039999085.1	Cystobasidium minutum	Cystobasidium	Cystobasidiaceae	Cystobasidiales	Cystobasidiomycetes	Basidiomycota	fungi	1	20.825	7806	Scaffold
+GCF_040113115.1	Nomascus leucogenys	Nomascus	Hylobatidae	Primates	Mammalia	Chordata	vertebrate	1	3068.803	20484	Chromosome
+GCF_040183065.1	Periplaneta americana	Periplaneta	Blattidae	Blattodea	Insecta	Arthropoda	invertebrate	1	3231.918	16750	Chromosome
+GCF_040183275.1	Clupea harengus	Clupea	Clupeidae	Clupeiformes	Actinopteri	Chordata	vertebrate	1	818.579	28047	Chromosome
+GCF_040206685.1	Ascaphus truei	Ascaphus	Ascaphidae	Anura	Amphibia	Chordata	vertebrate	1	3722.617	22575	Chromosome
+GCF_040668555.2	Bombus flavifrons	Bombus	Apidae	Hymenoptera	Insecta	Arthropoda	invertebrate	1	310.457	10200	Chromosome
+GCF_040802235.1	Manis javanica	Manis	Manidae	Pholidota	Mammalia	Chordata	vertebrate	1	2559.980	20586	Chromosome
+GCF_040807025.1	Struthio camelus	Struthio	Struthionidae	Struthioniformes	Aves	Chordata	vertebrate	1	1452.019	17572	Chromosome
+GCF_040894005.1	Engystomops pustulosus	Engystomops	Leptodactylidae	Anura	Amphibia	Chordata	vertebrate	1	2158.203	21963	Chromosome
+GCF_040939455.1	Microcebus murinus	Microcebus	Cheirogaleidae	Primates	Mammalia	Chordata	vertebrate	1	2350.949	19994	Chromosome
+GCF_040954645.1	Diabrotica undecimpunctata	Diabrotica	Chrysomelidae	Coleoptera	Insecta	Arthropoda	invertebrate	1	1742.964	18964	Chromosome
+GCF_040954835.1	Lepisosteus oculatus	Lepisosteus	Lepisosteidae	Semionotiformes	Actinopteri	Chordata	vertebrate	1	1200.590	20652	Chromosome
+GCF_040956055.2	Brachionichthys hirsutus	Brachionichthys	Brachionichthyidae	Lophiiformes	Actinopteri	Chordata	vertebrate	1	406.635	20655	Chromosome
+GCF_040958095.1	Procambarus clarkii	Procambarus	Cambaridae	Decapoda	Malacostraca	Arthropoda	invertebrate	1	4028.953	37059	Chromosome
+GCF_041138505.1	Cibotium barometz	Cibotium	Cibotiaceae	Cyatheales	Polypodiopsida	Streptophyta	land_plant	1	3489.721	32172	Chromosome
+GCF_041222555.1	Hakea prostrata	Hakea	Proteaceae	Proteales	Magnoliopsida	Streptophyta	land_plant	1	712.399	24188	Chromosome
+GCF_041296265.1	Equus caballus	Equus	Equidae	Perissodactyla	Mammalia	Chordata	vertebrate	1	2769.438	21772	Chromosome
+GCF_041381155.1	Argopecten irradians	Argopecten	Pectinidae	Pectinida	Bivalvia	Mollusca	invertebrate	1	845.890	25634	Chromosome
+GCF_041381405.1	Jatropha curcas	Jatropha	Euphorbiaceae	Malpighiales	Magnoliopsida	Streptophyta	land_plant	1	349.239	22263	Chromosome
+GCF_041505935.1	Fervidobacterium thailandense	Fervidobacterium	Fervidobacteriaceae	Thermotogales	Thermotogae	Thermotogota	prokaryote	11	2.074	1893	Complete Genome
+GCF_041734735.1	Babylonia areolata	Babylonia	Buccinidae	Neogastropoda	Gastropoda	Mollusca	invertebrate	1	1651.991	22796	Chromosome
+GCF_041902795.1	Electrophorus electricus	Electrophorus	Gymnotidae	Gymnotiformes	Actinopteri	Chordata	vertebrate	1	833.428	23920	Chromosome
+GCF_041956525.1	Rhizomucor pusillus	Rhizomucor	Lichtheimiaceae	Mucorales	Mucoromycetes	Mucoromycota	fungi	1	25.385	10974	Scaffold
+GCF_042100115.1	Alternaria dauci	Alternaria	Pleosporaceae	Pleosporales	Dothideomycetes	Ascomycota	fungi	1	34.907	10026	Complete Genome
+GCF_042453785.1	Malus domestica	Malus	Rosaceae	Rosales	Magnoliopsida	Streptophyta	land_plant	1	650.775	39340	Complete Genome
+GCF_042477455.1	Helianthus annuus	Helianthus	Asteraceae	Asterales	Magnoliopsida	Streptophyta	land_plant	1	3022.267	57626	Chromosome
+GCF_042764415.1	Remersonia thermophila	Remersonia	Chaetomiaceae	Sordariales	Sordariomycetes	Ascomycota	fungi	1	27.414	7595	Complete Genome
+GCF_043159265.1	Tasmannia lanceolata	Tasmannia	Winteraceae	Canellales	Magnoliopsida	Streptophyta	land_plant	1	972.039	28716	Contig
+GCF_043228905.1	Azolla caroliniana	Azolla	Salviniaceae	Salviniales	Polypodiopsida	Streptophyta	land_plant	1	523.097	18042	Scaffold
+GCF_044706935.1	Curcuma longa	Curcuma	Zingiberaceae	Zingiberales	Magnoliopsida	Streptophyta	land_plant	1	368.886	29879	Chromosome
+GCF_045277565.1	Aliisedimentitalea scapharcae	Aliisedimentitalea	Roseobacteraceae	Rhodobacterales	Alphaproteobacteria	Pseudomonadota	prokaryote	11	5.084	4598	Complete Genome
+GCF_045865225.1	Trachurus japonicus	Trachurus	Carangidae	Carangiformes	Actinopteri	Chordata	vertebrate	1	867.709	26570	Chromosome
+GCF_046736285.1	Roseibacillus persicicus	Roseibacillus	Verrucomicrobiaceae	Verrucomicrobiales	Verrucomicrobiia	Verrucomicrobiota	prokaryote	11	5.529	4297	Complete Genome
+GCF_046742065.1	Oratosquilla oratoria	Oratosquilla	Squillidae	Stomatopoda	Malacostraca	Arthropoda	invertebrate	1	2965.624	21607	Chromosome
+GCF_047325235.1	Durio zibethinus	Durio	Malvaceae	Malvales	Magnoliopsida	Streptophyta	land_plant	1	817.618	34997	Chromosome
+GCF_047496795.1	Chiloscyllium punctatum	Chiloscyllium	Hemiscylliidae	Orectolobiformes	Chondrichthyes	Chordata	vertebrate	1	5274.411	19909	Chromosome
+GCF_047511655.1	Castor canadensis	Castor	Castoridae	Rodentia	Mammalia	Chordata	vertebrate	1	2814.833	20783	Chromosome
+GCF_047663525.1	Anas platyrhynchos	Anas	Anatidae	Anseriformes	Aves	Chordata	vertebrate	1	1261.970	17676	Complete Genome
+GCF_047948215.1	Lycorma delicatula	Lycorma	Fulgoridae	Hemiptera	Insecta	Arthropoda	invertebrate	1	2201.051	14205	Chromosome
+GCF_047967505.1	Dipteris shenzhenensis	Dipteris	Dipteridaceae	Gleicheniales	Polypodiopsida	Streptophyta	land_plant	1	1899.286	21776	Chromosome
+GCF_048418815.1	Hemitrygon akajei	Hemitrygon	Dasyatidae	Myliobatiformes	Chondrichthyes	Chordata	vertebrate	1	4229.632	21646	Chromosome
+GCF_048544455.1	Silene latifolia	Silene	Caryophyllaceae	Caryophyllales	Magnoliopsida	Streptophyta	land_plant	1	2716.323	46684	Chromosome
+GCF_048772165.1	Typha angustifolia	Typha	Typhaceae	Poales	Magnoliopsida	Streptophyta	land_plant	1	206.998	20554	Complete Genome
+GCF_048934315.1	Petromyzon marinus	Petromyzon	Petromyzontidae	Petromyzontiformes	Hyperoartia	Chordata	vertebrate	1	1808.332	22381	Chromosome
+GCF_049243985.1	Paroedura picta	Paroedura	Gekkonidae	Squamata	Lepidosauria	Chordata	vertebrate	1	1751.519	20165	Chromosome
+GCF_049350105.2	Macaca mulatta	Macaca	Cercopithecidae	Primates	Mammalia	Chordata	vertebrate	1	3115.121	21513	Complete Genome
+GCF_049665575.1	Aeromonas oralensis	Aeromonas	Aeromonadaceae	Aeromonadales	Gammaproteobacteria	Pseudomonadota	prokaryote	11	4.785	4004	Complete Genome
+GCF_049852395.1	Peromyscus maniculatus	Peromyscus	Cricetidae	Rodentia	Mammalia	Chordata	vertebrate	1	2587.065	22575	Chromosome
+GCF_049901735.1	Notechis scutatus	Notechis	Elapidae	Squamata	Lepidosauria	Chordata	vertebrate	1	1533.956	18538	Chromosome
+GCF_050003625.1	Haematobia irritans	Haematobia	Muscidae	Diptera	Insecta	Arthropoda	invertebrate	1	1173.502	16692	Chromosome
+GCF_050613455.1	Vespa mandarinia	Vespa	Vespidae	Hymenoptera	Insecta	Arthropoda	invertebrate	1	200.844	10554	Chromosome
+GCF_050624435.1	Tenrec ecaudatus	Tenrec	Tenrecidae	Afrosoricida	Mammalia	Chordata	vertebrate	1	3922.860	21285	Chromosome
+GCF_050881965.1	Cyprinus carpio	Cyprinus	Cyprinidae	Cypriniformes	Actinopteri	Chordata	vertebrate	1	1555.859	47853	Complete Genome
+GCF_050947455.1	Rhinoderma darwinii	Rhinoderma	Rhinodermatidae	Anura	Amphibia	Chordata	vertebrate	1	3657.511	20964	Chromosome
+GCF_051103115.1	Cordyceps javanica	Cordyceps	Cordycipitaceae	Hypocreales	Sordariomycetes	Ascomycota	fungi	1	35.105	10353	Complete Genome
+GCF_051106095.1	Pogona vitticeps	Pogona	Agamidae	Squamata	Lepidosauria	Chordata	vertebrate	1	1752.814	19760	Chromosome
+GCF_051148585.1	Colletotrichum jinshuiense	Colletotrichum	Glomerellaceae	Glomerellales	Sordariomycetes	Ascomycota	fungi	1	52.104	13128	Complete Genome
+GCF_051225735.1	Oryctolagus cuniculus	Oryctolagus	Leporidae	Lagomorpha	Mammalia	Chordata	vertebrate	1	2878.080	22106	Chromosome
+GCF_051309035.1	Mrakia frigida	Mrakia	Mrakiaceae	Cystofilobasidiales	Tremellomycetes	Basidiomycota	fungi	1	28.159	9508	Scaffold
+GCF_051362555.1	Lingula anatina	Lingula	Lingulidae	Lingulida	Lingulata	Brachiopoda	invertebrate	1	329.283	21322	Chromosome
+GCF_051403575.1	Deroceras laeve	Deroceras	Agriolimacidae	Stylommatophora	Gastropoda	Mollusca	invertebrate	1	1783.142	21935	Chromosome
+GCF_051530095.1	Phoenix dactylifera	Phoenix	Arecaceae	Arecales	Magnoliopsida	Streptophyta	land_plant	1	673.116	25923	Chromosome
+GCF_051622035.1	Arctopsyche grandis	Arctopsyche	Hydropsychidae	Trichoptera	Insecta	Arthropoda	invertebrate	1	475.702	13228	Chromosome
+GCF_051622355.1	Phaseolus vulgaris	Phaseolus	Fabaceae	Fabales	Magnoliopsida	Streptophyta	land_plant	1	560.298	27117	Complete Genome
+GCF_051943395.1	Hippocampus bargibanti	Hippocampus	Syngnathidae	Syngnathiformes	Actinopteri	Chordata	vertebrate	1	523.493	18960	Chromosome
+GCF_052161615.1	Aeoliella fuhlenseeensis	Aeoliella	Lacipirellulaceae	Pirellulales	Planctomycetia	Planctomycetota	prokaryote	11	6.058	4680	Complete Genome
+GCF_052425735.1	Oculina patagonica	Oculina	Oculinidae	Scleractinia	Anthozoa	Cnidaria	invertebrate	1	529.418	31718	Chromosome
+GCF_052426305.1	Pelodiscus sinensis	Pelodiscus	Trionychidae	Testudines		Chordata	vertebrate	1	2266.984	21972	Complete Genome
+GCF_052818805.1	Sinotaia quadrata	Sinotaia	Viviparidae	Architaenioglossa	Gastropoda	Mollusca	invertebrate	1	980.713	22147	Chromosome
+GCF_053477285.1	Crassostrea virginica	Crassostrea	Ostreidae	Ostreida	Bivalvia	Mollusca	invertebrate	1	529.026	28649	Chromosome
+GCF_053477335.1	Acartia tonsa	Acartia	Acartiidae	Calanoida	Copepoda	Arthropoda	invertebrate	1	779.754	22639	Chromosome
+GCF_053477565.2	Lygodium microphyllum	Lygodium	Lygodiaceae	Schizaeales	Polypodiopsida	Streptophyta	land_plant	1	4747.871	22911	Chromosome
+GCF_054136105.1	Typopeltis vanoorti	Typopeltis	Thelyphonidae	Uropygi	Arachnida	Arthropoda	invertebrate	1	3441.822	14863	Chromosome
+GCF_054371585.1	Giraffa tippelskirchi	Giraffa	Giraffidae	Artiodactyla	Mammalia	Chordata	vertebrate	1	2578.316	22705	Complete Genome
+GCF_054491055.1	Hypomesus nipponensis	Hypomesus	Osmeridae	Osmeriformes	Actinopteri	Chordata	vertebrate	1	526.314	24171	Complete Genome
+GCF_054643075.1	Acanthaster planci	Acanthaster	Acanthasteridae	Valvatida	Asteroidea	Echinodermata	invertebrate	1	436.923	18608	Chromosome
+GCF_054948205.1	Urtica dioica	Urtica	Urticaceae	Rosales	Magnoliopsida	Streptophyta	land_plant	1	533.953	23586	Chromosome
+GCF_054954075.1	Amborella trichopoda	Amborella	Amborellaceae	Amborellales	Magnoliopsida	Streptophyta	land_plant	1	700.343	16734	Chromosome
+GCF_055691185.1	Crinia signifera	Crinia	Myobatrachidae	Anura	Amphibia	Chordata	vertebrate	1	3234.790	22483	Chromosome
+GCF_055824585.1	Amblyomma mixtum	Amblyomma	Ixodidae	Ixodida	Arachnida	Arthropoda	invertebrate	1	2283.357	29952	Chromosome
+GCF_056151865.1	Erythranthe guttata	Erythranthe	Phrymaceae	Lamiales	Magnoliopsida	Streptophyta	land_plant	1	276.081	26497	Complete Genome
+GCF_056152115.1	Neolamprologus brichardi	Neolamprologus	Cichlidae	Cichliformes	Actinopteri	Chordata	vertebrate	1	872.788	27291	Chromosome
+GCF_056163025.1	Triticum urartu	Triticum	Poaceae	Poales	Magnoliopsida	Streptophyta	land_plant	1	4879.998	48000	Chromosome
+GCF_056320005.1	Nelumbo lutea	Nelumbo	Nelumbonaceae	Proteales	Magnoliopsida	Streptophyta	land_plant	1	838.457	22264	Complete Genome
+GCF_056507025.1	Lutjanus erythropterus	Lutjanus	Lutjanidae	Lutjaniformes	Actinopteri	Chordata	vertebrate	1	970.020	24436	Chromosome
+GCF_056783735.1	Eptatretus burgeri	Eptatretus	Myxinidae	Myxiniformes	Myxini	Chordata	vertebrate	1	1996.277	19022	Chromosome
+GCF_057233095.1	Heloderma suspectum	Heloderma	Helodermatidae	Squamata	Lepidosauria	Chordata	vertebrate	1	2499.253	21551	Chromosome
+GCF_057628025.1	Oncorhynchus mykiss	Oncorhynchus	Salmonidae	Salmoniformes	Actinopteri	Chordata	vertebrate	1	2290.949	41348	Chromosome
+GCF_057802395.1	Ceratotherium simum	Ceratotherium	Rhinocerotidae	Perissodactyla	Mammalia	Chordata	vertebrate	1	2481.135	20862	Chromosome
+GCF_057945365.1	Rhopilema esculentum	Rhopilema	Rhizostomatidae	Rhizostomeae	Scyphozoa	Cnidaria	invertebrate	1	264.006	15311	Chromosome
+GCF_059453495.1	Arachis ipaensis	Arachis	Fabaceae	Fabales	Magnoliopsida	Streptophyta	land_plant	1	1485.213	39927	Complete Genome
+GCF_059467195.1	Physcomitrium patens	Physcomitrium	Funariaceae	Funariales	Bryopsida	Streptophyta	land_plant	1	481.356	21298	Complete Genome
+GCF_059756535.1	Pantherophis guttatus	Pantherophis	Colubridae	Squamata	Lepidosauria	Chordata	vertebrate	1	1681.415	20903	Chromosome
+GCF_059756665.1	Crotalus viridis	Crotalus	Viperidae	Squamata	Lepidosauria	Chordata	vertebrate	1	1585.855	20278	Chromosome
+GCF_059791555.1	Nymphaea micrantha	Nymphaea	Nymphaeaceae	Nymphaeales	Magnoliopsida	Streptophyta	land_plant	1	1555.425	71964	Chromosome
+GCF_059994275.1	Punica granatum	Punica	Lythraceae	Myrtales	Magnoliopsida	Streptophyta	land_plant	1	366.710	22322	Complete Genome
+GCF_061535455.1	Colias philodice	Colias	Pieridae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	339.994	13888	Chromosome
+GCF_061612785.1	Hesperophylax consimilis	Hesperophylax	Limnephilidae	Trichoptera	Insecta	Arthropoda	invertebrate	1	1137.195	14103	Chromosome
+GCF_062053318.1	Osmia cornuta	Osmia	Megachilidae	Hymenoptera	Insecta	Arthropoda	invertebrate	1	647.555	11964	Chromosome
+GCF_062067050.1	Crocodylus siamensis	Crocodylus	Crocodylidae	Crocodylia		Chordata	vertebrate	1	2440.808	20664	Complete Genome
+GCF_062101037.1	Cavia porcellus	Cavia	Caviidae	Rodentia	Mammalia	Chordata	vertebrate	1	3648.936	21711	Chromosome
+GCF_900000015.1	Plasmopara halstedii	Plasmopara	Peronosporaceae	Peronosporales	Peronosporomycetes	Oomycota	protist	1	75.322	15459	Scaffold
+GCF_900149145.1	Malassezia sympodialis	Malassezia	Malasseziaceae	Malasseziales	Malasseziomycetes	Basidiomycota	fungi	1	7.747	4491	Complete Genome
+GCF_900324485.3	Mastacembelus armatus	Mastacembelus	Mastacembelidae	Synbranchiformes	Actinopteri	Chordata	vertebrate	1	591.935	22289	Chromosome
+GCF_900634775.2	Gouania willdenowi	Gouania	Gobiesocidae	Blenniiformes	Actinopteri	Chordata	vertebrate	1	937.151	23032	Chromosome
+GCF_900747795.2	Erpetoichthys calabaricus	Erpetoichthys	Polypteridae	Polypteriformes	Cladistia	Chordata	vertebrate	1	3613.534	22075	Chromosome
+GCF_900880675.2	Sparus aurata	Sparus	Sparidae	Spariformes	Actinopteri	Chordata	vertebrate	1	833.578	25763	Chromosome
+GCF_901000725.3	Takifugu rubripes	Takifugu	Tetraodontidae	Tetraodontiformes	Actinopteri	Chordata	vertebrate	1	384.110	22090	Chromosome
+GCF_901001135.2	Rhinatrema bivittatum	Rhinatrema	Rhinatrematidae	Gymnophiona	Amphibia	Chordata	vertebrate	1	5319.223	21544	Chromosome
+GCF_902167405.1	Gadus morhua	Gadus	Gadidae	Gadiformes	Actinopteri	Chordata	vertebrate	1	669.950	23528	Chromosome
+GCF_902459505.2	Geotrypetes seraphini	Geotrypetes	Dermophiidae	Gymnophiona	Amphibia	Chordata	vertebrate	1	3779.414	19212	Chromosome
+GCF_902635505.1	Sarcophilus harrisii	Sarcophilus	Dasyuridae	Dasyuromorphia	Mammalia	Chordata	vertebrate	1	3086.657	19966	Chromosome
+GCF_902686445.1	Sciurus carolinensis	Sciurus	Sciuridae	Rodentia	Mammalia	Chordata	vertebrate	1	2815.397	21959	Chromosome
+GCF_904066995.2	Poecilia reticulata	Poecilia	Poeciliidae	Cyprinodontiformes	Actinopteri	Chordata	vertebrate	1	744.968	23864	Chromosome
+GCF_905220365.2	Vanessa cardui	Vanessa	Nymphalidae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	424.798	13277	Chromosome
+GCF_905475395.1	Chrysoperla carnea	Chrysoperla	Chrysopidae	Neuroptera	Insecta	Arthropoda	invertebrate	1	560.233	12985	Chromosome
+GCF_907164915.1	Impatiens glandulifera	Impatiens	Balsaminaceae	Ericales	Magnoliopsida	Streptophyta	land_plant	1	653.879	30975	Chromosome
+GCF_907165135.1	Oikopleura dioica	Oikopleura	Oikopleuridae	Copelata	Appendicularia	Chordata	invertebrate	1	64.272	15457	Chromosome
+GCF_910592295.1	Andrena haemorrhoa	Andrena	Andrenidae	Hymenoptera	Insecta	Arthropoda	invertebrate	1	330.671	11555	Chromosome
+GCF_910592395.1	Lineus longissimus	Lineus	Lineidae	Heteronemertea	Pilidiophora	Nemertea	invertebrate	1	391.166	17976	Chromosome
+GCF_912999745.1	Papilio machaon	Papilio	Papilionidae	Lepidoptera	Insecta	Arthropoda	invertebrate	1	252.114	13379	Chromosome
+GCF_918797505.1	Bemisia tabaci	Bemisia	Aleyrodidae	Hemiptera	Insecta	Arthropoda	invertebrate	1	609.950	13438	Chromosome
+GCF_921293095.2	Ischnura elegans	Ischnura	Coenagrionidae	Odonata	Insecta	Arthropoda	invertebrate	1	1722.739	16055	Chromosome
+GCF_929443795.2	Astur gentilis	Astur	Accipitridae	Accipitriformes	Aves	Chordata	vertebrate	1	1398.011	16977	Chromosome
+GCF_932294415.1	Quercus robur	Quercus	Fagaceae	Fagales	Magnoliopsida	Streptophyta	land_plant	1	789.187	32231	Chromosome
+GCF_932526225.1	Nematostella vectensis	Nematostella	Edwardsiidae	Actiniaria	Anthozoa	Cnidaria	invertebrate	1	269.418	19231	Chromosome
+GCF_947507565.1	Oscarella lobularis	Oscarella	Oscarellidae	Homosclerophorida	Homoscleromorpha	Porifera	invertebrate	1	65.248	14530	Chromosome
+GCF_947563725.1	Argiope bruennichi	Argiope	Araneidae	Araneae	Arachnida	Arthropoda	invertebrate	1	1778.384	18361	Chromosome
+GCF_948465745.1	Chenopodium album	Chenopodium	Amaranthaceae	Caryophyllales	Magnoliopsida	Streptophyta	land_plant	1	1593.843	61810	Chromosome
+GCF_949628215.1	Phalacrocorax aristotelis	Phalacrocorax	Phalacrocoracidae	Suliformes	Aves	Chordata	vertebrate	1	1279.116	16264	Chromosome
+GCF_949628265.1	Cloeon dipterum	Cloeon	Baetidae	Ephemeroptera	Insecta	Arthropoda	invertebrate	1	190.111	13282	Chromosome
+GCF_949987515.2	Delphinus delphis	Delphinus	Delphinidae	Artiodactyla	Mammalia	Chordata	vertebrate	1	2663.517	18393	Chromosome
+GCF_950005125.1	Chionomys nivalis	Chionomys	Cricetidae	Rodentia	Mammalia	Chordata	vertebrate	1	2393.391	22222	Chromosome
+GCF_950023065.1	Planococcus citri	Planococcus	Pseudococcidae	Hemiptera	Insecta	Arthropoda	invertebrate	1	403.647	16596	Chromosome
+GCF_950295315.1	Erinaceus europaeus	Erinaceus	Erinaceidae	Eulipotyphla	Mammalia	Chordata	vertebrate	1	2720.684	20879	Chromosome
+GCF_954871325.1	Gordionus sp. m RMFG-2023	Gordionus	Parachordodidae	Chordodea	Gordioida	Nematomorpha	invertebrate	1	287.640	8321	Chromosome
+GCF_963169125.1	Humulus lupulus	Humulus	Cannabaceae	Rosales	Magnoliopsida	Streptophyta	land_plant	1	2488.099	35582	Chromosome
+GCF_963259705.2	Myotis daubentonii	Myotis	Vespertilionidae	Chiroptera	Mammalia	Chordata	vertebrate	1	2167.780	20112	Chromosome
+GCF_963402885.1	Antedon bifida	Antedon	Antedonidae	Comatulida	Crinoidea	Echinodermata	invertebrate	1	319.615	17528	Chromosome
+GCF_963678975.1	Dysidea avara	Dysidea	Dysideidae	Dictyoceratida	Demospongiae	Porifera	invertebrate	1	550.831	25344	Chromosome
+GCF_963989305.1	Lodderomyces beijingensis	Lodderomyces	Debaryomycetaceae	Serinales	Pichiomycetes	Ascomycota	fungi	12	15.114	6143	Complete Genome
+GCF_964019385.1	Sycon ciliatum	Sycon	Sycettidae	Leucosolenida	Calcarea	Porifera	invertebrate	1	539.575	20530	Chromosome
+GCF_964058835.1	Carex rostrata	Carex	Cyperaceae	Poales	Magnoliopsida	Streptophyta	land_plant	1	381.000	23840	Chromosome
+GCF_964194155.1	Cetorhinus maximus	Cetorhinus	Cetorhinidae	Lamniformes	Chondrichthyes	Chordata	vertebrate	1	3993.850	21262	Chromosome
+GCF_964195595.1	Calonectris borealis	Calonectris	Procellariidae	Procellariiformes	Aves	Chordata	vertebrate	1	1366.185	17007	Chromosome
+GCF_964199315.1	Orbicella franksi	Orbicella	Merulinidae	Scleractinia	Anthozoa	Cnidaria	invertebrate	1	496.972	28073	Chromosome
+GCF_964199755.1	Larus michahellis	Larus	Laridae	Charadriiformes	Aves	Chordata	vertebrate	1	1405.565	16940	Chromosome
+GCF_964204645.1	Tubulanus polymorphus	Tubulanus	Tubulanidae	Tubulaniformes	Palaeonemertea	Nemertea	invertebrate	1	267.807	15035	Chromosome
+GCF_964204865.1	Styela clava	Styela	Styelidae	Stolidobranchia	Ascidiacea	Chordata	invertebrate	1	376.785	19380	Chromosome
+GCF_964275005.2	Diadema setosum	Diadema	Diadematidae	Diadematoida	Echinoidea	Echinodermata	invertebrate	1	912.729	18045	Chromosome
+GCF_965113065.1	Corylus avellana	Corylus	Betulaceae	Fagales	Magnoliopsida	Streptophyta	land_plant	1	361.861	24030	Chromosome
+GCF_965140245.1	Athene noctua	Athene	Strigidae	Strigiformes	Aves	Chordata	vertebrate	1	1355.858	16728	Chromosome
+GCF_965140285.1	Lepidochelys kempii	Lepidochelys	Cheloniidae	Testudines		Chordata	vertebrate	1	2219.023	19713	Chromosome
+GCF_965202585.1	Thalia democratica	Thalia	Salpidae	Salpida	Thaliacea	Chordata	invertebrate	1	801.799	15855	Chromosome
+GCF_965207765.1	Zootoca vivipara	Zootoca	Lacertidae	Squamata	Lepidosauria	Chordata	vertebrate	1	1424.514	20782	Chromosome
+GCF_965287045.1	Carcharhinus amblyrhynchos	Carcharhinus	Carcharhinidae	Carcharhiniformes	Chondrichthyes	Chordata	vertebrate	1	2923.561	19870	Chromosome
+GCF_965638725.1	Aptenodytes patagonicus	Aptenodytes	Spheniscidae	Sphenisciformes	Aves	Chordata	vertebrate	1	1352.580	15928	Chromosome
+GCF_977018435.1	Lepisma saccharinum	Lepisma	Lepismatidae	Zygentoma	Insecta	Arthropoda	invertebrate	1	2974.373	20256	Chromosome
+GCF_978046115.1	Saccoglossus kowalevskii	Saccoglossus	Harrimaniidae		Enteropneusta	Hemichordata	invertebrate	1	895.421	23135	Chromosome
+GCF_980474605.1	Leiobunum rupestre	Leiobunum	Sclerosomatidae	Opiliones	Arachnida	Arthropoda	invertebrate	1	788.741	18556	Chromosome
+GCF_982231675.1	Taxus baccata	Taxus	Taxaceae	Cupressales	Pinopsida	Streptophyta	land_plant	1	10185.522	27901	Chromosome
+GCF_987193195.1	Phasianus colchicus	Phasianus	Phasianidae	Galliformes	Aves	Chordata	vertebrate	1	1109.786	19535	Chromosome
+GCF_988265205.1	Phoca vitulina	Phoca	Phocidae	Carnivora	Mammalia	Chordata	vertebrate	1	2446.384	19461	Chromosome
