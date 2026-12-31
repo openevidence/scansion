@@ -353,16 +353,22 @@ class PbxReader:
             if len(t.get(key, ())) < n_shards:
                 raise PbxError(f"Truncated {kind} metadata array '{key}'")
         total_nnz = 0
+        total_comp = 0
+        max_data_bytes = max(0, self._max_file_bytes - self.data_offset)
         for i in range(n_shards):
             a, b = int(starts[i]), int(starts[i + 1])
             if b < a:
                 raise PbxError(f"Non-monotonic {kind} {i}: {a}..{b}")
             nnz_i = int(t["values"][i])
+            comp_i = int(t["size"][i])
             _check_shard_bounds(
-                b - a, nnz_i, width, int(t["raw"][i]), int(t["size"][i]),
+                b - a, nnz_i, width, int(t["raw"][i]), comp_i,
                 int(t["offset"][i]), self.data_offset, self._max_file_bytes, codec, f"{kind} {i}"
             )
             total_nnz += nnz_i
+            total_comp += comp_i
+            if total_comp > max_data_bytes:
+                raise PbxError(f"Cumulative compressed shard bytes {total_comp} exceed file data section {max_data_bytes} in {kind}")
         return starts, width, codec, total_nnz
 
     def iter_cell_chunks(self) -> Iterator[tuple[int, int, np.ndarray, np.ndarray, np.ndarray]]:

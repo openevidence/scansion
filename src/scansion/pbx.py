@@ -288,11 +288,19 @@ def annotate_with_pbx(
                     gene_entries.append((gid, attrs.get("Name")))
     elif hasattr(prediction_or_gff3, "genes"):
         in_gff = getattr(prediction_or_gff3, "gff3_path", None)
+        seen_mem: set[str] = set()
         for g in prediction_or_gff3.genes:
-            gene_entries.append((str(g.gene_id), None))
+            gid = str(g.gene_id)
+            if gid not in seen_mem:
+                seen_mem.add(gid)
+                gene_entries.append((gid, None))
     else:
+        seen_mem = set()
         for g in prediction_or_gff3:
-            gene_entries.append((str(g.gene_id), None))
+            gid = str(g.gene_id)
+            if gid not in seen_mem:
+                seen_mem.add(gid)
+                gene_entries.append((gid, None))
 
     eff_map: Optional[Dict[str, str]] = dict(gene_id_map) if gene_id_map is not None else None
     if reference_gff is not None:

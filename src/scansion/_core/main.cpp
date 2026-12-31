@@ -62,13 +62,10 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
                                          : ("contig_" + std::to_string(out.size() + 1));
             cur_seq.clear();
         } else {
-            size_t s = 0;
-            while (s < line.size() && is_fasta_ws(static_cast<unsigned char>(line[s]))) ++s;
-            size_t e = line.size();
-            while (e > s && is_fasta_ws(static_cast<unsigned char>(line[e - 1]))) --e;
-            if (s == e) return;
+            line.erase(std::remove_if(line.begin(), line.end(), [](char ch) { return is_fasta_ws(static_cast<unsigned char>(ch)); }), line.end());
+            if (line.empty()) return;
             if (cur_name.empty()) cur_name = "contig_1";
-            cur_seq.append(line, s, e - s);
+            cur_seq += line;
         }
     };
     // Split on LF or CR; empty lines are ignored by process_line(), so CRLF
@@ -490,44 +487,79 @@ static void write_gff3(
         if (g.exons.empty()) continue;
         uint32_t gs = g.exons.front().first + 1;
         uint32_t ge = g.exons.back().second;
-        std::string gid = "scansion_g" + std::to_string(i + 1);
-        std::string tid = gid + ".t1";
-        std::string ptag;
-        if (g.partial_5p || g.partial_3p) {
-            ptag = ";partial=true";
-            const bool open_left  = (g.strand == '+') ? g.partial_5p : g.partial_3p;
-            const bool open_right = (g.strand == '+') ? g.partial_3p : g.partial_5p;
-            if (open_left)  ptag += ";start_range=.," + std::to_string(gs);
-            if (open_right) ptag += ";end_range=" + std::to_string(ge) + ",.";
+        for (const auto& iso : g.alt_isoforms) {
+            if (!iso.exons.empty()) {
+                gs = std::min(gs, iso.exons.front().first + 1);
+                ge = std::max(ge, iso.exons.back().second);
+            }
         }
+        std::string gid = "scansion_g" + std::to_string(i + 1);
+        auto make_ptag = [&](bool p5, bool p3, uint32_t s1, uint32_t e1) {
+            std::string pt;
+            if (p5 || p3) {
+                pt = ";partial=true";
+                const bool open_left  = (g.strand == '+') ? p5 : p3;
+                const bool open_right = (g.strand == '+') ? p3 : p5;
+                if (open_left)  pt += ";start_range=.," + std::to_string(s1);
+                if (open_right) pt += ";end_range=" + std::to_string(e1) + ",.";
+            }
+            return pt;
+        };
+        // Derive gene-level partial boundaries strictly from the isoform(s) owning gs / ge
+        bool g_open_left = false, g_open_right = false;
+        auto upd_g_open = [&](uint32_t ts, uint32_t te, bool p5, bool p3) {
+            const bool ol = (g.strand == '+') ? p5 : p3;
+            const bool or_ = (g.strand == '+') ? p3 : p5;
+            if (ts == gs && ol) g_open_left = true;
+            if (te == ge && or_) g_open_right = true;
+        };
+        upd_g_open(g.exons.front().first + 1, g.exons.back().second, g.partial_5p, g.partial_3p);
+        for (const auto& iso : g.alt_isoforms) {
+            if (!iso.exons.empty()) upd_g_open(iso.exons.front().first + 1, iso.exons.back().second, iso.partial_5p, iso.partial_3p);
+        }
+        const bool gp5_eff = (g.strand == '+') ? g_open_left : g_open_right;
+        const bool gp3_eff = (g.strand == '+') ? g_open_right : g_open_left;
+        std::string gptag = make_ptag(gp5_eff, gp3_eff, gs, ge);
         out << g.chrom << "\tSCANSION\tgene\t" << gs << "\t" << ge << "\t"
             << std::fixed << std::setprecision(2) << g.score_nats << "\t" << g.strand << "\t.\t"
-            << "ID=" << gid << ptag << "\n";
-        out << g.chrom << "\tSCANSION\tmRNA\t" << gs << "\t" << ge << "\t"
-            << std::fixed << std::setprecision(2) << g.score_nats << "\t" << g.strand << "\t.\t"
-            << "ID=" << tid << ";Parent=" << gid << ptag << "\n";
+            << "ID=" << gid << gptag << "\n";
 
-        std::vector<int> phases(g.exons.size(), 0);
-        if (g.strand == '+') {
-            size_t cum = 0;
-            for (size_t k = 0; k < g.exons.size(); ++k) {
-                phases[k] = int((3 - (cum % 3)) % 3);
-                cum += (g.exons[k].second - g.exons[k].first);
+        auto emit_tx = [&](const std::string& tid, const std::vector<std::pair<uint32_t, uint32_t>>& exs,
+                           double sc, bool p5, bool p3) {
+            if (exs.empty()) return;
+            uint32_t ts = exs.front().first + 1;
+            uint32_t te = exs.back().second;
+            std::string tptag = make_ptag(p5, p3, ts, te);
+            out << g.chrom << "\tSCANSION\tmRNA\t" << ts << "\t" << te << "\t"
+                << std::fixed << std::setprecision(2) << sc << "\t" << g.strand << "\t.\t"
+                << "ID=" << tid << ";Parent=" << gid << tptag << "\n";
+            std::vector<int> phases(exs.size(), 0);
+            if (g.strand == '+') {
+                size_t cum = 0;
+                for (size_t k = 0; k < exs.size(); ++k) {
+                    phases[k] = int((3 - (cum % 3)) % 3);
+                    cum += (exs[k].second - exs[k].first);
+                }
+            } else {
+                size_t cum = 0;
+                for (size_t k = exs.size(); k-- > 0;) {
+                    phases[k] = int((3 - (cum % 3)) % 3);
+                    cum += (exs[k].second - exs[k].first);
+                }
             }
-        } else {
-            size_t cum = 0;
-            for (size_t k = g.exons.size(); k-- > 0;) {
-                phases[k] = int((3 - (cum % 3)) % 3);
-                cum += (g.exons[k].second - g.exons[k].first);
+            for (size_t k = 0; k < exs.size(); ++k) {
+                out << g.chrom << "\tSCANSION\texon\t" << (exs[k].first + 1) << "\t" << exs[k].second << "\t"
+                    << std::fixed << std::setprecision(2) << sc << "\t" << g.strand << "\t.\t"
+                    << "ID=" << tid << ".exon" << (k + 1) << ";Parent=" << tid << "\n";
+                out << g.chrom << "\tSCANSION\tCDS\t" << (exs[k].first + 1) << "\t" << exs[k].second << "\t"
+                    << std::fixed << std::setprecision(2) << sc << "\t" << g.strand << "\t" << phases[k] << "\t"
+                    << "ID=" << tid << ".cds;Parent=" << tid << "\n";
             }
-        }
-        for (size_t k = 0; k < g.exons.size(); ++k) {
-            out << g.chrom << "\tSCANSION\texon\t" << (g.exons[k].first + 1) << "\t" << g.exons[k].second << "\t"
-                << std::fixed << std::setprecision(2) << g.score_nats << "\t" << g.strand << "\t.\t"
-                << "ID=" << tid << ".exon" << (k + 1) << ";Parent=" << tid << "\n";
-            out << g.chrom << "\tSCANSION\tCDS\t" << (g.exons[k].first + 1) << "\t" << g.exons[k].second << "\t"
-                << std::fixed << std::setprecision(2) << g.score_nats << "\t" << g.strand << "\t" << phases[k] << "\t"
-                << "ID=" << tid << ".cds;Parent=" << tid << "\n";
+        };
+        emit_tx(gid + ".t1", g.exons, g.score_nats, g.partial_5p, g.partial_3p);
+        for (size_t m = 0; m < g.alt_isoforms.size(); ++m) {
+            const auto& iso = g.alt_isoforms[m];
+            emit_tx(gid + ".t" + std::to_string(m + 2), iso.exons, iso.score_nats, iso.partial_5p, iso.partial_3p);
         }
     }
 }

@@ -10,8 +10,8 @@ The same command annotates bacteria, archaea, fungi, protists, plants, and anima
 
 ## Headline Results
 
-- **Leads on unseen eukaryotic genera:** In an independent blind test on 16 unseen genera (527 Mb across vertebrates, invertebrates, land plants, and fungi, run on the same bundled neural network shipped in v1.7.3), SCANSION on 8 CPU threads reaches 80.1% exon F1, 83.5% intron F1, and 49.6% complete-gene F1. That leads Helixer on an H100 GPU by 6.1, 7.5, and 9.4 percentage points, and leads AUGUSTUS by more than 23 points. Nucleotide F1 is 88.9%, within uncertainty of Helixer at 87.9%.
-- **Works across domains of life:** Across 27 assemblies on 8 CPU threads, v1.7.3 averages 81.0% exon F1 and 62.8% complete-gene F1 within 4.5 GiB peak memory. It handles fragmented assemblies, plasmids, phages, alternative genetic codes, and genomes with multi-copy gene families.
+- **Leads on unseen eukaryotic genera:** In an independent blind test on 16 unseen genera (527 Mb across vertebrates, invertebrates, land plants, and fungi, run on the same bundled neural network shipped in v1.7.4), SCANSION on 8 CPU threads reaches 80.1% exon F1, 83.5% intron F1, and 49.6% complete-gene F1. That leads Helixer on an H100 GPU by 6.1, 7.5, and 9.4 percentage points, and leads AUGUSTUS by more than 23 points. Nucleotide F1 is 88.9%, within uncertainty of Helixer at 87.9%.
+- **Works across domains of life:** Across 27 assemblies on 8 CPU threads, v1.7.4 averages 81.05% exon F1 and 62.80% complete-gene F1, with peak memory under 4.5 GiB. It handles fragmented assemblies, plasmids, phages, alternative genetic codes, and genomes with multi-copy gene families.
 - **Calibrated against random DNA:** Shuffled decoys set the score threshold for each genome automatically, yielding zero false genes across 160 Mb of random, dinucleotide-matched, and trinucleotide-matched DNA, and zero calls on 25 copies of a dispersed transposon reading frame.
 - **Reproducible and tamper-evident:** Predictions stay identical when you reverse-complement or reorder contigs, and stricter false-discovery thresholds always return a strict subset of looser ones. Every GFF3 output carries order-invariant Merkle checksums that let you verify that the genome and annotation still match.
 
@@ -61,12 +61,14 @@ assert check.ok
 
 [![SCANSION five-step self-calibrating gene annotation pipeline](figures/scansion_architecture.png)](figures/scansion_architecture.png)
 
-SCANSION fits local GC bins, coding statistics, repeat copy numbers, splicing support, and the genetic code directly from your input sequence. It then combines those genome-specific scores with one bundled neural network whose weight is fitted by two-fold cross-validation on the same genome, falling back automatically to the statistical model when the network does not help. A sparse semi-Markov forward-backward decoder finds valid gene structures on both strands, and spatial shuffled-sequence decoys set the final false-discovery threshold.
+SCANSION fits local GC bins, coding statistics, repeat copy numbers, splicing support, and the genetic code directly from your input sequence. It then combines those genome-specific scores with one bundled neural network whose weight is fitted by two-fold cross-validation on the same genome, falling back automatically to the statistical model when the network does not help. A sparse semi-Markov forward-backward decoder reads each chromosome end to end, so genes and introns of any length stay whole, and spatial shuffled-sequence decoys set the final false-discovery threshold.
+
+With `--rna`, a gene can carry alternative isoforms (`.t2`, `.t3`, ...) wherever splice junctions support them at the same false-discovery level. Genes nested on the same strand inside introns longer than 10 kb are reported as genes of their own.
 
 ## Known Limits
 
 - **Runtime on large eukaryotes:** On 8 CPU threads, SCANSION averages about 7 minutes per assembly on the 16-genus blind set, which is slower than Helixer on an H100 GPU (2.3 minutes) and AUGUSTUS on 16 CPU workers (3.7 minutes).
-- **Hard repeat and pseudogene controls:** While random and Markov-matched DNA produces zero false genes, degraded tandem repeats, long terminal repeat retrotransposons, and some human pseudogenes can still trigger false calls.
+- **Hard repeat and pseudogene controls:** While random and Markov-matched DNA produces zero false genes, degraded tandem repeats, long terminal repeat retrotransposons, some human pseudogenes, and coding-dense genomes read backwards (which keep their three-base rhythm) can still trigger false calls.
 - **Short contigs and yeast paralogs:** Isolated contigs shorter than roughly 20–30 kb can return zero genes when statistical coding signal is weak, and multi-copy gene families in budding yeast remain partly suppressed.
 - **Single-cell expression ID mapping:** Predicted GFF3 genes use generated IDs such as `scansion_g1`. Pass `--gene-id-map <tsv>` or `--reference-gff <gff3>` to `scansion annotate-pbx` (or `gene_id_map=` in Python) to map them onto symbol-keyed `.pbx` atlases.
 

@@ -135,7 +135,7 @@ def _download_file(url: str, dest: Path) -> None:
     if dest.is_file() and dest.stat().st_size > 0:
         return
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "scansion-reproduce/1.7.3"})
+    req = urllib.request.Request(url, headers={"User-Agent": "scansion-reproduce/1.7.4"})
     with urllib.request.urlopen(req, timeout=180) as resp, open(tmp, "wb") as out:
         shutil.copyfileobj(resp, out)
     tmp.replace(dest)
@@ -188,7 +188,7 @@ def _load_cds_features(
     complete-gene F1 scoring (matching official RefSeq evaluation conventions).
     """
     pseudo_ids: set[str] = set()
-    parent_of: Dict[str, str] = {}
+    parent_of: Dict[str, set[str]] = {}
     cds_rows: List[Tuple[str, str, str, int, int]] = []
     for ln in gff_path.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
         if not ln or ln.startswith("#"):
@@ -198,10 +198,10 @@ def _load_cds_features(
             continue
         ftype = cols[2]
         attrs = dict(kv.split("=", 1) for kv in cols[8].split(";") if "=" in kv)
-        fid = attrs.get("ID", "")
-        par = attrs.get("Parent", "").split(",", 1)[0]
-        if fid and par:
-            parent_of[fid] = par
+        fid = attrs.get("ID", "").strip()
+        pars = [p.strip() for p in attrs.get("Parent", "").split(",") if p.strip()]
+        if fid and pars:
+            parent_of.setdefault(fid, set()).update(pars)
         is_pseudo = (
             ftype == "pseudogene"
             or attrs.get("pseudo", "").lower() == "true"
@@ -211,27 +211,41 @@ def _load_cds_features(
         if is_pseudo:
             if fid:
                 pseudo_ids.add(fid)
-            if par:
-                pseudo_ids.add(par)
+            pseudo_ids.update(pars)
             continue
         if ftype == "CDS":
-            tx_id = par or fid
-            if not tx_id:
+            tx_ids = pars if pars else ([fid] if fid else [])
+            if not tx_ids:
                 continue
-            cds_rows.append((cols[0], cols[6], tx_id, int(cols[3]), int(cols[4])))
+            s_i, e_i = int(cols[3]), int(cols[4])
+            for tx_id in tx_ids:
+                cds_rows.append((cols[0], cols[6], tx_id, s_i, e_i))
 
-    def _root_gene(node: str) -> str:
-        cur = node
-        seen: set[str] = set()
-        while cur in parent_of and cur not in seen:
-            seen.add(cur)
-            cur = parent_of[cur]
-        return cur
+    def _ancestors_and_root(node: str) -> Tuple[set[str], str]:
+        visited: set[str] = set()
+        roots: set[str] = set()
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            ps = parent_of.get(cur)
+            if ps:
+                stack.extend(ps)
+            else:
+                roots.add(cur)
+        # A locus is keyed by its parentless ancestors; a pure Parent= cycle has none and is keyed by its first member.
+        return visited, ",".join(sorted(roots)) if roots else min(visited)
 
     by_tx: Dict[Tuple[str, str, str], List[Tuple[int, int]]] = {}
+    root_cache: Dict[str, Tuple[bool, str]] = {}
     for ch, st, tx_id, s, e in cds_rows:
-        g_id = _root_gene(tx_id)
-        if tx_id in pseudo_ids or g_id in pseudo_ids:
+        if tx_id not in root_cache:
+            anc, rkey = _ancestors_and_root(tx_id)
+            root_cache[tx_id] = (bool(anc & pseudo_ids), rkey)
+        is_p, _ = root_cache[tx_id]
+        if is_p:
             continue
         by_tx.setdefault((ch, st, tx_id), []).append((s, e))
 
@@ -241,7 +255,8 @@ def _load_cds_features(
     for (ch, st, tx_id), ivs in by_tx.items():
         ivs_t = tuple(sorted(set(ivs)))
         chain = (ch, st, ivs_t)
-        loci.setdefault(f"{ch}\t{st}\t{_root_gene(tx_id)}", set()).add(chain)
+        _, rkey = root_cache[tx_id]
+        loci.setdefault(f"{ch}\t{st}\t{rkey}", set()).add(chain)
         for s, e in ivs_t:
             exons.add((ch, st, s, e))
         for (_, e0), (s1, _) in zip(ivs_t[:-1], ivs_t[1:]):

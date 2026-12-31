@@ -26,6 +26,7 @@ class GenePrediction:
     phases: List[int] = field(default_factory=list)
     partial_5p: bool = False
     partial_3p: bool = False
+    transcript_id: str = ""
 
     @property
     def start(self) -> int:
@@ -88,10 +89,31 @@ def _locate_core_binary() -> Path:
     )
 
 
+def _parse_partial_flags(amap: Dict[str, str], strand: str) -> Tuple[bool, bool]:
+    p5 = False
+    p3 = False
+    pval = amap.get("partial", "")
+    if pval == "true":
+        open_l = "start_range" in amap
+        open_r = "end_range" in amap
+        if open_l or open_r:
+            p5 = open_l if strand == "+" else open_r
+            p3 = open_r if strand == "+" else open_l
+        else:
+            p5 = True
+            p3 = True
+    elif len(pval) == 2 and pval[0] in "01" and pval[1] in "01":
+        p5 = pval[0] == "1"
+        p3 = pval[1] == "1"
+    return p5, p3
+
+
 def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
-    genes: Dict[str, GenePrediction] = {}
-    tx_to_gene: Dict[str, str] = {}
+    gene_meta: Dict[str, Tuple[str, str, float, bool, bool]] = {}
+    tx_preds: Dict[str, GenePrediction] = {}
+    tx_order: List[str] = []
     exon_rows: Dict[str, List[Tuple[int, int, int]]] = {}
+    gene_has_tx: set[str] = set()
     with open(gff3_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
         for line in fh:
             if not line or line.startswith("#"):
@@ -108,41 +130,43 @@ def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
             if ftype == "gene":
                 gid = amap.get("ID", "")
                 sc = float(score_str) if score_str != "." else 0.0
-                p5 = False
-                p3 = False
-                pval = amap.get("partial", "")
-                if pval == "true":
-                    open_l = "start_range" in amap
-                    open_r = "end_range" in amap
-                    if open_l or open_r:
-                        p5 = open_l if strand == "+" else open_r
-                        p3 = open_r if strand == "+" else open_l
-                    else:
-                        p5 = True
-                        p3 = True
-                elif len(pval) == 2 and pval[0] in "01" and pval[1] in "01":
-                    p5 = pval[0] == "1"
-                    p3 = pval[1] == "1"
-                genes[gid] = GenePrediction(
-                    gene_id=gid, chrom=chrom, strand=strand, exons=[], score=sc,
-                    phases=[], partial_5p=p5, partial_3p=p3,
-                )
-                exon_rows[gid] = []
+                p5, p3 = _parse_partial_flags(amap, strand)
+                gene_meta[gid] = (chrom, strand, sc, p5, p3)
             elif ftype == "mRNA":
                 tid = amap.get("ID", "")
-                pid = amap.get("Parent", "")
-                tx_to_gene[tid] = pid
+                gid = amap.get("Parent", tid)
+                sc = float(score_str) if score_str != "." else 0.0
+                p5, p3 = _parse_partial_flags(amap, strand)
+                if gid in gene_meta and score_str == ".":
+                    sc = gene_meta[gid][2]
+                tx_preds[tid] = GenePrediction(
+                    gene_id=gid, transcript_id=tid, chrom=chrom, strand=strand,
+                    exons=[], score=sc, phases=[], partial_5p=p5, partial_3p=p3,
+                )
+                tx_order.append(tid)
+                exon_rows[tid] = []
+                gene_has_tx.add(gid)
             elif ftype == "CDS":
                 pid = amap.get("Parent", "")
-                gid = tx_to_gene.get(pid, pid)
-                if gid in genes:
+                if pid not in tx_preds and pid in gene_meta:
+                    gch, gst, gsc, gp5, gp3 = gene_meta[pid]
+                    tx_preds[pid] = GenePrediction(
+                        gene_id=pid, transcript_id=f"{pid}.t1", chrom=gch, strand=gst,
+                        exons=[], score=gsc, phases=[], partial_5p=gp5, partial_3p=gp3,
+                    )
+                    tx_order.append(pid)
+                    exon_rows[pid] = []
+                    gene_has_tx.add(pid)
+                if pid in tx_preds:
                     ph = int(phase_str) if phase_str in ("0", "1", "2") else 0
-                    exon_rows[gid].append((int(s_str), int(e_str), ph))
-    out = list(genes.values())
-    for g in out:
-        rows = sorted(exon_rows[g.gene_id], key=lambda x: (x[0], x[1]))
+                    exon_rows[pid].append((int(s_str), int(e_str), ph))
+    out: List[GenePrediction] = []
+    for tid in tx_order:
+        g = tx_preds[tid]
+        rows = sorted(exon_rows[tid], key=lambda x: (x[0], x[1]))
         g.exons = [(s, e) for s, e, _ in rows]
         g.phases = [ph for _, _, ph in rows]
+        out.append(g)
     return out
 
 

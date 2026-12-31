@@ -1646,6 +1646,15 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     ex.first = ns;
                     ex.second = ne;
                 }
+                for (auto& iso : g.alt_isoforms) {
+                    std::reverse(iso.exons.begin(), iso.exons.end());
+                    for (auto& ex : iso.exons) {
+                        uint32_t ns = L - ex.second;
+                        uint32_t ne = L - ex.first;
+                        ex.first = ns;
+                        ex.second = ne;
+                    }
+                }
             }
         }
         ~CanonState() { restore_contigs(); }
@@ -2233,6 +2242,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         bool is_minus;
         size_t win_lo, win_hi;
         size_t keep_lo, keep_hi;
+        bool streamed = false;              // zero-seam streamed decode of strand range [win_lo, win_hi)
+        const StrandEvidence* ev = nullptr; // evidence restricted to the range (nullptr: the whole strand's)
     };
 
     // Unified zero-overhead tiled decoder: slices seq/gc/drep, computes local tandem, rasterizes RNA & protein per tile!
@@ -2246,8 +2257,6 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         bool use_mea = false,
         bool apply_univ = false
     ) -> std::pair<std::vector<PredictedGene>, double> {
-        std::vector<std::vector<PredictedGene>> per_task(tasks.size());
-        std::vector<double> per_sc(tasks.size(), 0.0);
         SOEIntronKernel kn_shared;
         const SOEIntronKernel* kn_ptr = nullptr;
         if (use_mea && im_use.enabled && bs.donor_cal.fitted && bs.acc_cal.fitted) {
@@ -2255,96 +2264,161 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             kn_ptr = &kn_shared;
         }
 
-        std::string task_err;
+        // In a full-genome MEA pass, every strand that would be cut into several tiles becomes ONE zero-seam
+        // streamed decode of the whole strand.
+        std::vector<DecodeTask> run_tasks;
+        if (kn_ptr != nullptr) {
+            std::unordered_map<size_t, size_t> n_tiles_of;
+            for (const auto& tk : tasks) if (!tk.streamed) ++n_tiles_of[2 * tk.ci + size_t(tk.is_minus)];
+            for (const auto& tk : tasks) {
+                auto& nt = n_tiles_of[2 * tk.ci + size_t(tk.is_minus)];
+                if (tk.streamed || nt == 1) {
+                    run_tasks.push_back(tk);
+                } else if (nt > 1) {
+                    const size_t full_L = contigs[tk.ci].seq.size();
+                    run_tasks.push_back({tk.ci, tk.is_minus, 0, full_L, 0, full_L, true, nullptr});
+                    nt = 0;
+                }
+            }
+        } else {
+            run_tasks = tasks;
+        }
+        std::vector<std::vector<PredictedGene>> per_task(run_tasks.size());
+        std::vector<double> per_sc(run_tasks.size(), 0.0);
+
+        auto map_exons_to_fwd = [](const std::vector<std::pair<uint32_t, uint32_t>>& in_ex, bool is_m, size_t win_lo, size_t full_L) {
+            std::vector<std::pair<uint32_t, uint32_t>> out_ex;
+            out_ex.reserve(in_ex.size());
+            if (!is_m) {
+                for (const auto& ex : in_ex) out_ex.push_back({ex.first + uint32_t(win_lo), ex.second + uint32_t(win_lo)});
+            } else {
+                for (auto rit = in_ex.rbegin(); rit != in_ex.rend(); ++rit) {
+                    uint32_t ss = uint32_t(win_lo) + rit->first;
+                    uint32_t se = uint32_t(win_lo) + rit->second;
+                    out_ex.push_back({uint32_t(full_L - se), uint32_t(full_L - ss)});
+                }
+            }
+            return out_ex;
+        };
+
+        constexpr size_t STREAM_TILE = 4000000;
+        StreamOptions stream_opt;
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1)
+        // Split the usual one-tile-per-thread memory budget across the strands that stream side by side
+        size_t n_multi = 0;
+        for (const auto& tk : run_tasks) n_multi += (tk.streamed && tk.win_hi - tk.win_lo > STREAM_TILE);
+        n_multi = std::max<size_t>(1, n_multi);
+        stream_opt.resident = std::max(stream_opt.resident, (size_t(omp_get_max_threads()) + n_multi - 1) / n_multi);
 #endif
-        for (size_t ti = 0; ti < tasks.size(); ++ti) {
+
+        std::string task_err;
+        auto run_task = [&](size_t ti) {
             try {
-            const auto& tk = tasks[ti];
+            const auto& tk = run_tasks[ti];
             const size_t full_L = contigs[tk.ci].seq.size();
-            const size_t W = tk.win_hi - tk.win_lo;
-            const auto& full_ev = tk.is_minus ? contigs[tk.ci].ev_minus : contigs[tk.ci].ev_plus;
+            const auto& full_ev = tk.ev ? *tk.ev : (tk.is_minus ? contigs[tk.ci].ev_minus : contigs[tk.ci].ev_plus);
 
-            std::vector<uint8_t> wseq = slice_strand_seq(contigs[tk.ci].seq, tk.is_minus, tk.win_lo, tk.win_hi);
-            LocalGCField wgc;
-            wgc.n_bins = n_gc_bins;
-            wgc.gc_bin = slice_strand_gc_bin(gc_plus[tk.ci], tk.is_minus, tk.win_lo, tk.win_hi);
-            std::vector<uint8_t> wdm = slice_strand_mask(drep_plus[tk.ci], tk.is_minus, tk.win_lo, tk.win_hi);
-            std::vector<float> wbpm(size_t(n_gc_bins), 0.25f);
-            for (int g = 0; g < n_gc_bins; ++g) { const auto& p0g = bg.p0[size_t(std::min(g, int(bg.p0.size()) - 1))]; wbpm[size_t(g)] = float(std::clamp(p0g[0]*p0g[0] + p0g[1]*p0g[1] + p0g[2]*p0g[2] + p0g[3]*p0g[3], 0.25, 0.90)); }
-            std::vector<float> wtan = compute_tandem_logp(wseq, &wgc.gc_bin, &wbpm);
-
-            // Rasterize RNA coverage & protein codon LLs strictly for this tile (0 B/bp persistent!)
-            StrandEvidence wev;
-            // Boundary-calibrator IIR stays DNA-only to match Stage-3 shuffled decoys; RNA enters via junctions.
-            for (const auto& j : full_ev.rna_juncs) {
-                if (j.donor >= tk.win_lo && j.acceptor + 2 <= tk.win_hi) {
-                    wev.rna_juncs.push_back({uint32_t(j.donor - tk.win_lo), uint32_t(j.acceptor - tk.win_lo), j.count, j.log_bf});
+            // Everything the decoder reads on strand window [wlo, whi). `wev` receives the evidence introns inside the
+            // window; with `mark_crossing` an intron leaving the window also marks its inside splice site, by a
+            // stand-in partner at 0 or W - 2, where extract_sparse_events() never emits a splice site.
+            auto build_window_bundle = [&](size_t wlo, size_t whi, StreamTileBundle& tb, StrandEvidence& wev, bool mark_crossing) {
+                const size_t W = whi - wlo;
+                tb.pad_lo = wlo;
+                tb.pad_hi = whi;
+                tb.seq = slice_strand_seq(contigs[tk.ci].seq, tk.is_minus, wlo, whi);
+                auto window_sites = [&](uint32_t d, uint32_t a, uint32_t& wd, uint32_t& wa) -> bool {
+                    const bool din = (d >= wlo && d < whi), ain = (a >= wlo && size_t(a) + 2 <= whi);
+                    wd = din ? uint32_t(d - wlo) : 0u;
+                    wa = ain ? uint32_t(a - wlo) : uint32_t(W - 2);
+                    return (din && ain) || (mark_crossing && (din || ain));
+                };
+                uint32_t wd = 0, wa = 0;
+                for (const auto& j : full_ev.rna_juncs) {
+                    if (window_sites(j.donor, j.acceptor, wd, wa)) wev.rna_juncs.push_back({wd, wa, j.count, j.log_bf});
                 }
-            }
-            for (const auto& p : full_ev.prot_introns) {
-                if (p.donor >= tk.win_lo && p.acceptor + 2 <= tk.win_hi) {
-                    wev.prot_introns.push_back({uint32_t(p.donor - tk.win_lo), uint32_t(p.acceptor - tk.win_lo), p.phase, p.log_bf});
+                for (const auto& p : full_ev.prot_introns) {
+                    if (window_sites(p.donor, p.acceptor, wd, wa)) wev.prot_introns.push_back({wd, wa, p.phase, p.log_bf});
                 }
-            }
-            // Index ONLY — preserve globally calibrated log_bf (globally calibrated)
-            wev.index_introns(W);
+                wev.index_introns(W);
 
-            auto wpll = full_ev.rasterize_prot_codon_ll(tk.win_lo, tk.win_hi);
-            const std::array<std::vector<float>, 3>* pll_ptr = (!wpll[0].empty()) ? &wpll : nullptr;
-
-            bool has_n_win = false;
-            if (apply_univ && ub.active && ub.l_cds > 0.0) {
-                for (uint8_t b : wseq) { if (b >= 4) { has_n_win = true; break; } }
-            }
-            const double bbs_u = (apply_univ && ub.active && ub.l_cds > 0.0 && !has_n_win) ? ub.base_body_scale : 1.0;
-            auto pref = cm.build_prefix_sums(wseq, wgc, bg, wtan, pll_ptr, &wdm, gcode, bbs_u);
-            auto events = extract_sparse_events(wseq, bs, wev, im_use.enabled, bs.allow_alt_starts, use_iir, gcode);
-            std::vector<double> int_pref;
-            if (apply_univ && ub.active) {
-                const std::string cid = "C" + std::to_string(tk.ci);
-                const char st_ch = tk.is_minus ? '-' : '+';
-                ub.apply_to_events(cid, st_ch, tk.win_lo, tk.win_hi, full_L, events, &wseq);
-                ub.apply_to_body(cid, st_ch, tk.win_lo, wseq.size(), full_L, pref, &wseq, &wdm, pll_ptr, has_n_win);
-                if (kn_ptr != nullptr) {
-                    ub.apply_to_intron(cid, st_ch, tk.win_lo, wseq.size(), full_L, pref, events, int_pref, &wseq);
+                LocalGCField wgc;
+                wgc.n_bins = n_gc_bins;
+                wgc.gc_bin = slice_strand_gc_bin(gc_plus[tk.ci], tk.is_minus, wlo, whi);
+                std::vector<uint8_t> wdm = slice_strand_mask(drep_plus[tk.ci], tk.is_minus, wlo, whi);
+                std::vector<float> wbpm(size_t(n_gc_bins), 0.25f);
+                for (int g = 0; g < n_gc_bins; ++g) {
+                    const auto& p0g = bg.p0[size_t(std::min(g, int(bg.p0.size()) - 1))];
+                    wbpm[size_t(g)] = float(std::clamp(p0g[0]*p0g[0] + p0g[1]*p0g[1] + p0g[2]*p0g[2] + p0g[3]*p0g[3], 0.25, 0.90));
                 }
-            }
-            bool p5 = cfg.allow_partial && (tk.win_lo == 0);
-            bool p3 = cfg.allow_partial && (tk.win_hi == full_L);
-            auto dres = (kn_ptr != nullptr)
-                ? decode_strand_fb_mea(
-                    contigs[tk.ci].name, '+', wseq, pref, im_use, wev, events, p5, p3, gcode,
-                    wgc.gc_bin.data(), &bg.neg_log_p0_ag, kn_ptr, nullptr, nullptr,
-                    (apply_univ && ub.active && ub.floor_off),
-                    int_pref.empty() ? nullptr : int_pref.data()
-                )
-                : decode_strand_exact(
-                    contigs[tk.ci].name, '+', wseq, pref, bs, im_use, wev, events, allow_ov, p5, p3, gcode,
-                    wgc.gc_bin.data(), &bg.neg_log_p0_ag
+                std::vector<float> wtan = compute_tandem_logp(tb.seq, &wgc.gc_bin, &wbpm);
+                auto wpll = full_ev.rasterize_prot_codon_ll(wlo, whi);
+                const std::array<std::vector<float>, 3>* pll_ptr = (!wpll[0].empty()) ? &wpll : nullptr;
+
+                bool has_n_win = false;
+                if (apply_univ && ub.active && ub.l_cds > 0.0) {
+                    for (uint8_t b : tb.seq) { if (b >= 4) { has_n_win = true; break; } }
+                }
+                const double bbs_u = (apply_univ && ub.active && ub.l_cds > 0.0 && !has_n_win) ? ub.base_body_scale : 1.0;
+                tb.pref = cm.build_prefix_sums(tb.seq, wgc, bg, wtan, pll_ptr, &wdm, gcode, bbs_u);
+                tb.events = extract_sparse_events(tb.seq, bs, wev, im_use.enabled, bs.allow_alt_starts, use_iir, gcode);
+                if (apply_univ && ub.active) {
+                    const std::string cid = "C" + std::to_string(tk.ci);
+                    const char st_ch = tk.is_minus ? '-' : '+';
+                    ub.apply_to_events(cid, st_ch, wlo, whi, full_L, tb.events, &tb.seq);
+                    ub.apply_to_body(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, &tb.seq, &wdm, pll_ptr, has_n_win);
+                    if (kn_ptr != nullptr) {
+                        ub.apply_to_intron(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, tb.events, tb.intron_pref, &tb.seq);
+                    }
+                }
+                tb.gc_bin = std::move(wgc.gc_bin);
+            };
+
+            const bool floor_off = (apply_univ && ub.active && ub.floor_off);
+            DecodeResult dres;
+            if (tk.streamed) {
+                StreamOptions opt = stream_opt;
+                opt.range_lo = tk.win_lo;
+                opt.range_hi = tk.win_hi;
+                dres = decode_strand_fb_mea_streamed(
+                    contigs[tk.ci].name, '+', full_L, im_use, full_ev,
+                    cfg.allow_partial, cfg.allow_partial, gcode, &bg.neg_log_p0_ag,
+                    kn_ptr, floor_off, STREAM_TILE,
+                    [&](size_t plo, size_t phi, StreamTileBundle& tb) {
+                        StrandEvidence wev;
+                        build_window_bundle(plo, phi, tb, wev, true);
+                    },
+                    nullptr, nullptr, opt
                 );
+            } else {
+                StreamTileBundle tb;
+                StrandEvidence wev;
+                build_window_bundle(tk.win_lo, tk.win_hi, tb, wev, false);
+                bool p5 = cfg.allow_partial && (tk.win_lo == 0);
+                bool p3 = cfg.allow_partial && (tk.win_hi == full_L);
+                dres = (kn_ptr != nullptr)
+                    ? decode_strand_fb_mea(
+                        contigs[tk.ci].name, '+', tb.seq, tb.pref, im_use, wev, tb.events, p5, p3, gcode,
+                        tb.gc_bin.data(), &bg.neg_log_p0_ag, kn_ptr, nullptr, nullptr,
+                        floor_off,
+                        tb.intron_pref.empty() ? nullptr : tb.intron_pref.data()
+                    )
+                    : decode_strand_exact(
+                        contigs[tk.ci].name, '+', tb.seq, tb.pref, bs, im_use, wev, tb.events, allow_ov, p5, p3, gcode,
+                        tb.gc_bin.data(), &bg.neg_log_p0_ag
+                    );
+            }
             per_sc[ti] = dres.total_score_nats;
-            const bool is_full = (tk.win_lo == 0 && tk.win_hi == full_L);
+            const bool is_full = tk.streamed || (tk.win_lo == 0 && tk.win_hi == full_L);
+            const size_t off = tk.streamed ? 0 : tk.win_lo; // a streamed decode already reports strand coordinates
             for (auto& g : dres.genes) {
                 if (!is_full) {
                     size_t mid = tk.win_lo + (g.exons.front().first + g.exons.back().second) / 2;
                     if (mid < tk.keep_lo || mid >= tk.keep_hi) continue;
                 }
                 g.strand = tk.is_minus ? '-' : '+';
-                if (!tk.is_minus) {
-                    if (tk.win_lo > 0) {
-                        for (auto& ex : g.exons) { ex.first += uint32_t(tk.win_lo); ex.second += uint32_t(tk.win_lo); }
-                    }
-                } else {
-                    std::vector<std::pair<uint32_t, uint32_t>> fwd_ex;
-                    fwd_ex.reserve(g.exons.size());
-                    for (auto rit = g.exons.rbegin(); rit != g.exons.rend(); ++rit) {
-                        uint32_t ss = uint32_t(tk.win_lo) + rit->first;
-                        uint32_t se = uint32_t(tk.win_lo) + rit->second;
-                        fwd_ex.push_back({uint32_t(full_L - se), uint32_t(full_L - ss)});
-                    }
-                    g.exons = std::move(fwd_ex);
+                g.exons = map_exons_to_fwd(g.exons, tk.is_minus, off, full_L);
+                for (auto& iso : g.alt_isoforms) {
+                    iso.exons = map_exons_to_fwd(iso.exons, tk.is_minus, off, full_L);
                 }
                 per_task[ti].push_back(std::move(g));
             }
@@ -2354,11 +2428,21 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
 #endif
                 { if (task_err.empty()) task_err = ex.what(); }
             }
+        };
+#ifdef _OPENMP
+        #pragma omp parallel
+        #pragma omp single
+#endif
+        for (size_t ti = 0; ti < run_tasks.size(); ++ti) {
+#ifdef _OPENMP
+            #pragma omp task default(shared) firstprivate(ti)
+#endif
+            run_task(ti);
         }
         if (!task_err.empty()) throw std::runtime_error(task_err);
         std::vector<PredictedGene> all_g;
         double tot_s = 0.0;
-        for (size_t ti = 0; ti < tasks.size(); ++ti) {
+        for (size_t ti = 0; ti < run_tasks.size(); ++ti) {
             tot_s += per_sc[ti];
             for (auto& g : per_task[ti]) all_g.push_back(std::move(g));
         }
@@ -3168,7 +3252,101 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         return hits;
     };
 
-    // Continuous spatial Barber-Candès target-decoy q-values using FRESH density mids built strictly from genes_in.
+    // Stage-3 null of one raw gene set: spatial Barber-Candès target-decoy weights in gene-density space, with density
+    // mids built fresh from that set. One law scores primary genes, alternative isoforms and intron-nested genes.
+    constexpr int NB = 32;
+    constexpr double SIG_U = 1.0;
+    struct SpatialNull {
+        std::vector<std::vector<uint32_t>> mids;
+        double u_min = 1e9, span = 1e-6;
+        std::array<double, NB> w_pseudo{};
+        std::vector<double> g_u, r_sc, r_u, d_sc, d_u, d_w; // r_* and d_*: genes and decoys by descending score
+        std::vector<size_t> r_ord;
+        std::array<std::vector<double>, NB> r_cum, d_cum;  // kernel weight of the first i genes / decoys, seen from bin b
+        int bin_of(double u) const { return std::clamp(int(std::llround((u - u_min) / span * double(NB - 1))), 0, NB - 1); }
+        double center(int b) const { return u_min + (span * double(b)) / double(NB - 1); }
+        void fill_bin(int b) {
+            if (!r_cum[b].empty()) return;
+            r_cum[b].assign(1, 0.0);
+            d_cum[b].assign(1, 0.0);
+            for (double u : r_u) {
+                const double du = (u - center(b)) / SIG_U;
+                r_cum[b].push_back(r_cum[b].back() + std::exp(-0.5 * du * du));
+            }
+            for (size_t i = 0; i < d_u.size(); ++i) {
+                const double du = (d_u[i] - center(b)) / SIG_U;
+                d_cum[b].push_back(d_cum[b].back() + d_w[i] * std::exp(-0.5 * du * du));
+            }
+        }
+    };
+    auto fdr_score = [&](double score_nats, double rna_nats) { return has_global_coding ? (score_nats - rna_nats) : score_nats; };
+    auto spatial_null = [&](const std::vector<PredictedGene>& genes_in, const std::vector<DecHit>& decs_in) -> SpatialNull {
+        SpatialNull sn;
+        const size_t NG = genes_in.size(), ND = decs_in.size();
+        sn.mids = build_mids(genes_in);
+        std::vector<double> g_sc(NG), du_raw(ND);
+        sn.g_u.resize(NG);
+        double u_max = -1e9;
+        for (size_t i = 0; i < NG; ++i) {
+            const auto& g = genes_in[i];
+            g_sc[i] = fdr_score(g.score_nats, g.rna_evidence_nats);
+            auto it = name_to_idx.find(g.chrom);
+            const uint32_t mid = (g.exons.front().first + g.exons.back().second) / 2;
+            sn.g_u[i] = (it != name_to_idx.end()) ? calc_u_from(sn.mids, it->second, mid, true) : -14.0;
+            sn.u_min = std::min(sn.u_min, sn.g_u[i]); u_max = std::max(u_max, sn.g_u[i]);
+        }
+        for (size_t i = 0; i < ND; ++i) {
+            du_raw[i] = calc_u_from(sn.mids, decs_in[i].ci, decs_in[i].mid, false);
+            sn.u_min = std::min(sn.u_min, du_raw[i]); u_max = std::max(u_max, du_raw[i]);
+        }
+        sn.span = std::max(1e-6, u_max - sn.u_min);
+        for (int b = 0; b < NB; ++b) {
+            double num = 0.0, den = 0.0;
+            for (const auto& ds : dslices) {
+                const auto& mv = sn.mids[ds.ci];
+                double nc_ds = double(std::lower_bound(mv.begin(), mv.end(), uint32_t(ds.off + ds.len))
+                                    - std::lower_bound(mv.begin(), mv.end(), uint32_t(ds.off)));
+                double u_ds = std::log((nc_ds + 0.5) / (double(ds.len) + DENS_HALF_W));
+                double du = (u_ds - sn.center(b)) / SIG_U;
+                double k = std::exp(-0.5 * du * du) * double(ds.acgt);
+                num += k * ds.ht_w; den += k;
+            }
+            sn.w_pseudo[b] = (den > 1e-12) ? (num / den) : 1.0;
+        }
+        sn.r_ord.resize(NG);
+        std::vector<size_t> d_ord(ND);
+        std::iota(sn.r_ord.begin(), sn.r_ord.end(), 0);
+        std::iota(d_ord.begin(), d_ord.end(), 0);
+        std::sort(sn.r_ord.begin(), sn.r_ord.end(), [&](size_t a, size_t b) { return g_sc[a] > g_sc[b]; });
+        std::sort(d_ord.begin(), d_ord.end(), [&](size_t a, size_t b) { return decs_in[a].sc > decs_in[b].sc; });
+        for (size_t i : sn.r_ord) { sn.r_sc.push_back(g_sc[i]); sn.r_u.push_back(sn.g_u[i]); }
+        for (size_t i : d_ord) { sn.d_sc.push_back(decs_in[i].sc); sn.d_u.push_back(du_raw[i]); sn.d_w.push_back(decs_in[i].w); }
+        return sn;
+    };
+    // Estimated false-discovery proportion among everything scoring at least `sc`, seen from bin b
+    auto fdp_at = [&](const SpatialNull& sn, int b, double sc, double r_acc) -> double {
+        if (sc < 2.5 || r_acc <= 1e-9) return 1.0;
+        const double kraft_tail = 2.0 * double(total_acgt) * std::exp(-sc);
+        const double eff_pseudo = std::min(sn.w_pseudo[b], kraft_tail);
+        const size_t nd = size_t(std::upper_bound(sn.d_sc.begin(), sn.d_sc.end(), sc, std::greater<double>()) - sn.d_sc.begin());
+        return std::min(1.0, (eff_pseudo + sn.d_cum[b][nd]) / r_acc);
+    };
+    // q-value of a structure outside the primary set, scored as if it were one more gene of that set at (chrom, mid)
+    auto candidate_q = [&](SpatialNull& sn, const std::string& chrom, uint32_t mid, bool in_set, double sc) -> double {
+        auto it = name_to_idx.find(chrom);
+        const double u = (it != name_to_idx.end()) ? calc_u_from(sn.mids, it->second, mid, in_set) : -14.0;
+        const int b = sn.bin_of(u);
+        sn.fill_bin(b);
+        const size_t nr = size_t(std::upper_bound(sn.r_sc.begin(), sn.r_sc.end(), sc, std::greater<double>()) - sn.r_sc.begin());
+        const double du = (u - sn.center(b)) / SIG_U;
+        return fdp_at(sn, b, sc, sn.r_cum[b][nr] + std::exp(-0.5 * du * du));
+    };
+    const double min_ev_floor = std::log(std::max(1000.0, 2.0 * double(total_acgt))) + std::log(1.0 / std::max(1e-6, cfg.fwer_alpha));
+    auto has_support = [&](double coding, double evidence, double score) -> bool {
+        if (coding < 4.0) return false;
+        return has_global_coding || ((any_rna || any_prot) && evidence >= 6.0 && score >= min_ev_floor);
+    };
+
     auto filter_spatial_fdr = [&](const std::vector<PredictedGene>& genes_in, const std::vector<DecHit>& decs_in,
                                   std::vector<PredictedGene>& dst_genes, double& out_tau, double fdr_q_use) {
         const size_t NG = genes_in.size();
@@ -3177,108 +3355,159 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         out_tau = 1e9;
         dst_genes.clear();
         if (NG == 0) { diag.fdr_score_threshold = -1.0; return; }
-        const auto cur_mids = build_mids(genes_in);
-        std::vector<double> g_sc(NG), g_u(NG);
-        double u_min = 1e9, u_max = -1e9;
-        for (size_t i = 0; i < NG; ++i) {
-            const auto& g = genes_in[i];
-            g_sc[i] = has_global_coding ? (g.score_nats - g.rna_evidence_nats) : g.score_nats;
-            auto it = name_to_idx.find(g.chrom);
-            uint32_t mid = (g.exons.front().first + g.exons.back().second) / 2;
-            g_u[i] = (it != name_to_idx.end()) ? calc_u_from(cur_mids, it->second, mid, true) : -14.0;
-            u_min = std::min(u_min, g_u[i]); u_max = std::max(u_max, g_u[i]);
-        }
-        std::vector<double> d_u(decs_in.size());
-        for (size_t i = 0; i < decs_in.size(); ++i) {
-            d_u[i] = calc_u_from(cur_mids, decs_in[i].ci, decs_in[i].mid, false);
-            u_min = std::min(u_min, d_u[i]); u_max = std::max(u_max, d_u[i]);
-        }
-        constexpr int NB = 32;
-        constexpr double SIG_U = 1.0;
-        const double span = std::max(1e-6, u_max - u_min);
-        std::array<double, NB> w_pseudo{};
+        SpatialNull sn = spatial_null(genes_in, decs_in);
+        std::vector<double> qvals(NG, 1.0), sc_q(NG);
+        std::array<bool, NB> used{};
+        for (double u : sn.g_u) used[size_t(sn.bin_of(u))] = true;
         for (int b = 0; b < NB; ++b) {
-            double ub_v = u_min + (span * double(b)) / double(NB - 1);
-            double num = 0.0, den = 0.0;
-            for (const auto& ds : dslices) {
-                const auto& mv = cur_mids[ds.ci];
-                double nc_ds = double(std::lower_bound(mv.begin(), mv.end(), uint32_t(ds.off + ds.len))
-                                    - std::lower_bound(mv.begin(), mv.end(), uint32_t(ds.off)));
-                double u_ds = std::log((nc_ds + 0.5) / (double(ds.len) + DENS_HALF_W));
-                double du = (u_ds - ub_v) / SIG_U;
-                double k = std::exp(-0.5 * du * du) * double(ds.acgt);
-                num += k * ds.ht_w; den += k;
-            }
-            w_pseudo[b] = (den > 1e-12) ? (num / den) : 1.0;
-        }
-        std::vector<size_t> r_ord(NG), d_ord(decs_in.size());
-        std::iota(r_ord.begin(), r_ord.end(), 0);
-        std::iota(d_ord.begin(), d_ord.end(), 0);
-        std::sort(r_ord.begin(), r_ord.end(), [&](size_t a, size_t b) { return g_sc[a] > g_sc[b]; });
-        std::sort(d_ord.begin(), d_ord.end(), [&](size_t a, size_t b) { return decs_in[a].sc > decs_in[b].sc; });
-        std::vector<double> qvals(NG, 1.0);
-        std::array<std::vector<size_t>, NB> bin_genes;
-        for (size_t i = 0; i < NG; ++i) {
-            int bi = std::clamp(int(std::llround((g_u[i] - u_min) / span * double(NB - 1))), 0, NB - 1);
-            bin_genes[bi].push_back(i);
-        }
-        std::vector<double> sc_q(NG);
-        for (int b = 0; b < NB; ++b) {
-            if (bin_genes[b].empty()) continue;
-            double ub_v = u_min + (span * double(b)) / double(NB - 1);
-            double r_acc = 0.0, d_acc = 0.0;
-            size_t dp = 0;
-            for (size_t ri = 0; ri < NG; ++ri) {
-                size_t gi = r_ord[ri];
-                double sc = g_sc[gi];
-                double du_r = (g_u[gi] - ub_v) / SIG_U;
-                r_acc += std::exp(-0.5 * du_r * du_r);
-                while (dp < d_ord.size() && decs_in[d_ord[dp]].sc >= sc) {
-                    const auto& dh = decs_in[d_ord[dp]];
-                    double du_d = (d_u[d_ord[dp]] - ub_v) / SIG_U;
-                    d_acc += dh.w * std::exp(-0.5 * du_d * du_d);
-                    ++dp;
-                }
-                const double kraft_tail = (sc >= 2.5) ? (2.0 * double(total_acgt) * std::exp(-sc)) : w_pseudo[b];
-                const double eff_pseudo = std::min(w_pseudo[b], kraft_tail);
-                sc_q[ri] = (sc >= 2.5 && r_acc > 1e-9) ? std::min(1.0, (eff_pseudo + d_acc) / r_acc) : 1.0;
-            }
+            if (!used[size_t(b)]) continue;
+            sn.fill_bin(b);
+            for (size_t ri = 0; ri < NG; ++ri) sc_q[ri] = fdp_at(sn, b, sn.r_sc[ri], sn.r_cum[b][ri + 1]);
             for (size_t ri = NG - 1; ri > 0; --ri) if (sc_q[ri] < sc_q[ri - 1]) sc_q[ri - 1] = sc_q[ri];
-            for (size_t ri = 0; ri < NG; ++ri) {
-                size_t gi = r_ord[ri];
-                int bi = std::clamp(int(std::llround((g_u[gi] - u_min) / span * double(NB - 1))), 0, NB - 1);
-                if (bi == b) qvals[gi] = sc_q[ri];
+            for (size_t ri = 0; ri < NG; ++ri) if (sn.bin_of(sn.r_u[ri]) == b) qvals[sn.r_ord[ri]] = sc_q[ri];
+        }
+
+        // An alternative isoform shares most of its score with .t1, so its complete score says little about the
+        // alternative event itself. Two tests must both pass: the complete transcript against the decoy null, and the
+        // event against sequencing noise. exp(alt_rna_nats) is a likelihood ratio, hence an e-value, for the weakest
+        // junction .t1 does not use; the e-BH rule over all candidate isoforms controls the false share of events at
+        // the same level q under any dependence. The candidate set does not depend on q, so stricter q nests.
+        std::vector<double> ev_nats;
+        for (const auto& g : genes_in) {
+            for (const auto& iso : g.alt_isoforms) {
+                if (has_support(iso.coding_nats, iso.evidence_nats, iso.score_nats)) ev_nats.push_back(iso.alt_rna_nats);
             }
         }
-        const double min_ev_floor = std::log(std::max(1000.0, 2.0 * double(total_acgt))) + std::log(1.0 / std::max(1e-6, cfg.fwer_alpha));
+        std::sort(ev_nats.begin(), ev_nats.end(), std::greater<double>());
+        double min_event_nats = std::numeric_limits<double>::infinity();
+        for (size_t k = 0; k < ev_nats.size(); ++k) {
+            if (ev_nats[k] >= std::log(double(ev_nats.size()) / (double(k + 1) * std::max(1e-300, fdr_q_use)))) min_event_nats = ev_nats[k];
+        }
+
         for (size_t i = 0; i < NG; ++i) {
             const auto& g = genes_in[i];
-            if (qvals[i] > fdr_q_use) continue;
-            if (has_global_coding) {
-                if (g.coding_nats >= 4.0) {
-                    out_tau = std::min(out_tau, g_sc[i]);
-                    dst_genes.push_back(g);
-                }
-            } else if (any_rna || any_prot) {
-                if (g.evidence_nats >= 6.0 && g.coding_nats >= 4.0 && g.score_nats >= min_ev_floor) {
-                    out_tau = std::min(out_tau, g_sc[i]);
-                    dst_genes.push_back(g);
-                }
-            }
+            if (qvals[i] > fdr_q_use || !has_support(g.coding_nats, g.evidence_nats, g.score_nats)) continue;
+            out_tau = std::min(out_tau, fdr_score(g.score_nats, g.rna_evidence_nats));
+            dst_genes.push_back(g);
+            auto& isos = dst_genes.back().alt_isoforms;
+            const uint32_t mid = (g.exons.front().first + g.exons.back().second) / 2;
+            std::erase_if(isos, [&](const PredictedIsoform& iso) {
+                return iso.alt_rna_nats < min_event_nats || !has_support(iso.coding_nats, iso.evidence_nats, iso.score_nats)
+                    || candidate_q(sn, g.chrom, mid, true, fdr_score(iso.score_nats, iso.rna_evidence_nats)) > fdr_q_use;
+            });
         }
         diag.fdr_score_threshold = (out_tau > 1e8) ? -1.0 : out_tau;
     };
 
+    // Same-strand genes nested inside long introns. The primary decode is one non-overlapping path, so a
+    // gene inside another gene's intron is invisible to it. Each > 10 kb intron of a called gene is decoded on its own as
+    // intergenic sequence, read in its real chromosomal context, and a gene found there must pass the same Stage-3 null
+    // as every primary gene. It is dropped if it overlaps an exon of any host isoform, if an RNA junction ties it to
+    // sequence outside itself (it is then a host exon), or if a stronger antisense gene shadows it. The pass only adds genes.
+    auto nested_intron_genes = [&](const std::vector<PredictedGene>& raw_genes, const std::vector<PredictedGene>& called,
+                                   const std::vector<DecHit>& decs_in, double fdr_q_use) -> std::vector<PredictedGene> {
+        constexpr uint32_t NEST_MIN_INTRON = 10000;
+        std::vector<PredictedGene> nested;
+        if (!splicing_on || !im.enabled || !bnd.donor_cal.fitted || !bnd.acc_cal.fitted) return nested;
+        using GeneKey = std::tuple<std::string, char, std::vector<std::pair<uint32_t, uint32_t>>>;
+        auto key_of = [](const PredictedGene& g) { return GeneKey{g.chrom, g.strand, g.exons}; };
+        std::set<GeneKey> called_keys;
+        for (const auto& g : called) called_keys.insert(key_of(g));
+
+        struct Interior { size_t ci; bool is_m; uint32_t lo, hi; const PredictedGene* host; StrandEvidence ev; std::vector<uint32_t> crossing; };
+        std::vector<Interior> ivs; // strand coordinates
+        for (const auto& g : raw_genes) {
+            if (g.exons.size() < 2 || !called_keys.count(key_of(g))) continue;
+            const size_t ci = name_to_idx.at(g.chrom);
+            const uint32_t L = uint32_t(contigs[ci].seq.size());
+            const bool is_m = (g.strand == '-');
+            for (size_t k = 0; k + 1 < g.exons.size(); ++k) {
+                const uint32_t a = g.exons[k].second, b = g.exons[k + 1].first;
+                if (b <= a + NEST_MIN_INTRON) continue;
+                // Whole codons only; the last stop codon that can start before `hi` still ends inside the intron
+                const uint32_t lo = ((is_m ? L - b : a) + 2) / 3 * 3, hi = ((is_m ? L - a : b) - 2) / 3 * 3;
+                ivs.push_back({ci, is_m, lo, hi, &g, {}, {}});
+            }
+        }
+        if (ivs.empty()) return nested;
+        std::sort(ivs.begin(), ivs.end(), [](const Interior& x, const Interior& y) {
+            return std::tie(x.ci, x.is_m, x.lo) < std::tie(y.ci, y.is_m, y.lo);
+        });
+        auto interior_at = [&](size_t ci, bool is_m, uint32_t p) -> Interior* {
+            auto it = std::upper_bound(ivs.begin(), ivs.end(), std::make_tuple(ci, is_m, p),
+                [](const auto& k, const Interior& x) { return k < std::make_tuple(x.ci, x.is_m, x.lo); });
+            if (it == ivs.begin()) return nullptr;
+            --it;
+            return (it->ci == ci && it->is_m == is_m && p < it->hi) ? &*it : nullptr;
+        };
+        // Hand every interior its own evidence, and remember where junctions leave it
+        for (size_t ci = 0; ci < NC; ++ci) {
+            for (int m = 0; m < 2; ++m) {
+                const auto& fev = m ? contigs[ci].ev_minus : contigs[ci].ev_plus;
+                for (const auto& j : fev.rna_juncs) {
+                    Interior* d = interior_at(ci, m == 1, j.donor);
+                    Interior* a = interior_at(ci, m == 1, j.acceptor + 2);
+                    if (d && d == a) { d->ev.rna_juncs.push_back(j); continue; }
+                    if (d) d->crossing.push_back(j.donor);
+                    if (a) a->crossing.push_back(j.acceptor + 2);
+                }
+                for (const auto& p : fev.prot_introns) {
+                    Interior* d = interior_at(ci, m == 1, p.donor);
+                    if (d && d == interior_at(ci, m == 1, p.acceptor + 2)) d->ev.prot_introns.push_back(p);
+                }
+                for (const auto& b : fev.prot_blocks) {
+                    for (uint32_t p = b.start; p < b.end; ) { // a block may touch several interiors
+                        auto it = std::upper_bound(ivs.begin(), ivs.end(), std::make_tuple(ci, m == 1, p),
+                            [](const auto& k, const Interior& x) { return k < std::make_tuple(x.ci, x.is_m, x.hi); });
+                        if (it == ivs.end() || it->ci != ci || it->is_m != (m == 1) || it->lo >= b.end) break;
+                        it->ev.prot_blocks.push_back(b);
+                        p = it->hi;
+                    }
+                }
+            }
+        }
+        std::vector<DecodeTask> tasks;
+        for (auto& iv : ivs) {
+            iv.ev.index_introns(contigs[iv.ci].seq.size());
+            tasks.push_back({iv.ci, iv.is_m, iv.lo, iv.hi, iv.lo, iv.hi, true, &iv.ev});
+        }
+        auto [cands, _nsc] = decode_tasks(tasks, cod_model, bnd, im, operon_ov, true, true, ub.active);
+        (void)_nsc;
+        SpatialNull sn = spatial_null(raw_genes, decs_in);
+        std::vector<PredictedGene> pool = raw_genes;
+        std::set<GeneKey> cand_keys;
+        for (auto& g : cands) {
+            const size_t ci = name_to_idx.at(g.chrom);
+            const uint32_t L = uint32_t(contigs[ci].seq.size());
+            const uint32_t gs = g.exons.front().first, ge = g.exons.back().second;
+            const bool is_m = (g.strand == '-');
+            const uint32_t ss = is_m ? L - ge : gs, se = is_m ? L - gs : ge;
+            const Interior* iv = interior_at(ci, is_m, ss);
+            if (!iv || !has_support(g.coding_nats, g.evidence_nats, g.score_nats)) continue;
+            bool host_part = false;
+            for (uint32_t p : iv->crossing) host_part = host_part || (p >= ss && p <= se);
+            for (const auto& iso : iv->host->alt_isoforms) {
+                for (const auto& [a1, a2] : iso.exons) {
+                    for (const auto& [b1, b2] : g.exons) host_part = host_part || (std::min(a2, b2) > std::max(a1, b1));
+                }
+            }
+            if (host_part || candidate_q(sn, g.chrom, (gs + ge) / 2, false, fdr_score(g.score_nats, g.rna_evidence_nats)) > fdr_q_use) continue;
+            g.alt_isoforms.clear();
+            cand_keys.insert(key_of(g));
+            pool.push_back(std::move(g));
+        }
+        for (auto& g : resolve_antisense_shadows(std::move(pool))) if (cand_keys.count(key_of(g))) nested.push_back(std::move(g));
+        return nested;
+    };
+
     double tau_decoy = 1e9;
     std::vector<PredictedGene> plan_genes;
-    {
-        auto decoy_hits = score_decoys(ub);
-        if (!plan_dir.empty()) {
-            double tau_plan = 1e9;
-            filter_spatial_fdr(cur_genes, decoy_hits, plan_genes, tau_plan, 0.05);
-        }
-        filter_spatial_fdr(cur_genes, decoy_hits, out.genes, tau_decoy, cfg.fdr_q);
+    std::vector<DecHit> decoy_hits = score_decoys(ub);
+    if (!plan_dir.empty()) {
+        double tau_plan = 1e9;
+        filter_spatial_fdr(cur_genes, decoy_hits, plan_genes, tau_plan, 0.05);
     }
+    filter_spatial_fdr(cur_genes, decoy_hits, out.genes, tau_decoy, cfg.fdr_q);
 
     if (!plan_dir.empty()) {
         auto must_write = [](std::FILE* f, const void* buf, size_t sz, size_t n, const std::string& p) {
@@ -3583,14 +3812,13 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
 
             // Symmetric Stage-3 dinucleotide-shuffled decoy scoring reusing the exact dslices written to decoy_slices.fa
             double tau_u = 1e9;
-            {
-                auto dec_u = score_decoys(ub);
-                filter_spatial_fdr(cur_u, dec_u, out.genes, tau_u, cfg.fdr_q);
-            }
+            decoy_hits = score_decoys(ub);
+            filter_spatial_fdr(cur_u, decoy_hits, out.genes, tau_u, cfg.fdr_q);
             cur_genes = std::move(cur_u);
             tau_decoy = tau_u;
         }
     }
+    for (auto& g : nested_intron_genes(cur_genes, out.genes, decoy_hits, cfg.fdr_q)) out.genes.push_back(std::move(g));
     canon.unmap_genes(out.genes);
     canon.restore_contigs();
     std::sort(out.genes.begin(), out.genes.end(), [](const PredictedGene& a, const PredictedGene& b) {

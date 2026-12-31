@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scansion"
-version = "1.7.3"
+version = "1.7.4"
 description = "Zero-retrain eukaryotic and prokaryotic gene prediction with zero tuning knobs."
 readme = "README.md"
 license = "MIT"

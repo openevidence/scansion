@@ -43,9 +43,7 @@ def _iter_fasta_bytes(path: str | Path) -> Iterator[Tuple[str, bytearray]]:
     cur: str | None = None
     buf = bytearray()
 
-    def _emit() -> Tuple[str, bytearray] | None:
-        if cur is None:
-            return None
+    def _emit() -> Tuple[str, bytearray]:
         uname = cur
         dup_idx = 2
         while uname in seen:
@@ -54,55 +52,54 @@ def _iter_fasta_bytes(path: str | Path) -> Iterator[Tuple[str, bytearray]]:
         seen.add(uname)
         return uname, buf
 
-    def _iter_univ_lines(fh):
-        rem = b""
-        pending_cr = False
-        while True:
-            chunk = fh.read(1 << 20)
-            if not chunk:
-                if rem:
-                    yield rem
+    def _start_hdr(raw_line: bytes) -> Tuple[str, bytearray]:
+        hdr = raw_line[1:].lstrip(b" \t").decode("utf-8", errors="surrogateescape")
+        sp = -1
+        for idx, ch in enumerate(hdr):
+            if ch in (" ", "\t"):
+                sp = idx
                 break
-            if pending_cr:
-                pending_cr = False
-                if chunk.startswith(b"\n"):
-                    chunk = chunk[1:]
-            if chunk.endswith(b"\r"):
-                pending_cr = True
-                chunk = chunk[:-1] + b"\n"
-            norm = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-            parts = (rem + norm).split(b"\n")
-            rem = parts.pop()
-            for ln in parts:
-                yield ln
+        name = (hdr[:sp] if sp != -1 else hdr) if hdr else f"contig_{len(seen) + 1}"
+        return name, bytearray()
 
+    # Universal newlines, linear in file size at any line length. Only a header is ever buffered across chunks;
+    # sequence bytes go straight into `buf` without their whitespace, exactly as the native core reads them.
     opener = gzip.open if str(path).lower().endswith(".gz") else open
     with opener(path, "rb") as fh:
-        for raw_line in _iter_univ_lines(fh):
-            if not raw_line:
-                continue
-            if raw_line.startswith(b">"):
-                rec = _emit()
-                if rec is not None:
-                    yield rec
-                hdr = raw_line[1:].lstrip(b" \t").decode("utf-8", errors="surrogateescape")
-                sp = -1
-                for idx, ch in enumerate(hdr):
-                    if ch in (" ", "\t"):
-                        sp = idx
+        hdr: bytearray | None = None  # header line being read
+        at_line_start = True
+        after_cr = False
+        while chunk := fh.read(1 << 20):
+            if after_cr and chunk.startswith(b"\n"):
+                chunk = chunk[1:]
+            after_cr = chunk.endswith(b"\r")
+            data = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            pos = 0
+            while pos < len(data):
+                if hdr is not None:
+                    nl = data.find(b"\n", pos)
+                    hdr += data[pos : nl if nl >= 0 else len(data)]
+                    if nl < 0:
                         break
-                cur = (hdr[:sp] if sp != -1 else hdr) if hdr else f"contig_{len(seen) + 1}"
-                buf = bytearray()
-            else:
-                seq_line = raw_line.strip(b" \t\v\f\r")
-                if not seq_line:
-                    continue
-                if cur is None:
-                    cur = "contig_1"
-                buf.extend(seq_line)
-        rec = _emit()
-        if rec is not None:
-            yield rec
+                    cur, buf = _start_hdr(bytes(hdr))
+                    hdr, at_line_start, pos = None, True, nl + 1
+                elif at_line_start and data.startswith(b">", pos):
+                    if cur is not None:
+                        yield _emit()
+                    hdr, pos = bytearray(b">"), pos + 1
+                else:
+                    nxt = data.find(b"\n>", pos)
+                    end = nxt + 1 if nxt >= 0 else len(data)
+                    seq = data[pos:end].translate(None, b" \t\v\f\n")
+                    if seq:
+                        if cur is None:
+                            cur = "contig_1"
+                        buf += seq
+                    at_line_start, pos = data[end - 1 : end] == b"\n", end
+        if hdr is not None:
+            cur, buf = _start_hdr(bytes(hdr))
+        if cur is not None:
+            yield _emit()
 
 
 def iter_fasta(path: str | Path) -> Iterator[Tuple[str, str]]:
@@ -172,6 +169,10 @@ def _extract_spliced_cds_streaming(
     return spliced_all
 
 
+def _transcript_id(g: "GenePrediction") -> str:
+    return getattr(g, "transcript_id", "") or f"{g.gene_id}.t1"
+
+
 def _first_exon_phase(g: "GenePrediction") -> int:
     phases = getattr(g, "phases", None)
     if phases and len(phases) == len(g.exons):
@@ -185,6 +186,11 @@ def write_proteins_fasta(
     out_faa: str | Path,
     genetic_code: int = 1,
 ) -> int:
+    """Write protein sequences (`.faa`), streaming `genome_fasta` one contig at a time.
+
+    The primary transcript (`.t1`) is headed by its gene ID and every alternative isoform by its transcript ID, so a
+    gene's ID always names one protein, whether or not the gene has isoforms.
+    """
     spliced_all = _extract_spliced_cds_streaming(genes, genome_fasta)
     written = 0
     with open(out_faa, "w", encoding="utf-8", errors="surrogateescape") as fh:
@@ -198,7 +204,9 @@ def write_proteins_fasta(
                 phase=_first_exon_phase(g),
             )
             if pep:
-                fh.write(f">{g.gene_id} {g.chrom}:{g.start}-{g.end}({g.strand}) score={g.score:.2f}\n")
+                tid = _transcript_id(g)
+                hdr_id = g.gene_id if tid == f"{g.gene_id}.t1" else tid
+                fh.write(f">{hdr_id} {g.chrom}:{g.start}-{g.end}({g.strand}) score={g.score:.2f}\n")
                 for i in range(0, len(pep), 80):
                     fh.write(pep[i : i + 80] + "\n")
                 written += 1
@@ -210,7 +218,7 @@ def write_cds_fasta(
     genome_fasta: str | Path,
     out_cds: str | Path,
 ) -> int:
-    """Write spliced nucleotide CDS sequences (`.fna`), streaming `genome_fasta` one contig at a time."""
+    """Write spliced nucleotide CDS sequences (`.fna`), one record per transcript headed by its transcript ID."""
     spliced_all = _extract_spliced_cds_streaming(genes, genome_fasta)
     written = 0
     with open(out_cds, "w", encoding="utf-8", errors="surrogateescape") as fh:
@@ -222,7 +230,7 @@ def write_cds_fasta(
                 spliced = spliced[ph:]
             if not spliced:
                 continue
-            fh.write(f">{g.gene_id}.t1 {g.chrom}:{g.start}-{g.end}({g.strand}) score={g.score:.2f}\n")
+            fh.write(f">{_transcript_id(g)} {g.chrom}:{g.start}-{g.end}({g.strand}) score={g.score:.2f}\n")
             for i in range(0, len(spliced), 80):
                 fh.write(spliced[i : i + 80] + "\n")
             written += 1
@@ -288,16 +296,29 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
     Per GTF2.2, `CDS` excludes the 3-bp terminal stop codon on complete 3' transcripts, and
     `start_codon` / `stop_codon` features are emitted cleanly (including split codons across splice junctions).
     """
+    gene_spans: Dict[str, Tuple[int, int, float]] = {}
+    for g in genes:
+        if not g.exons:
+            continue
+        cur = gene_spans.get(g.gene_id)
+        if cur is None:
+            gene_spans[g.gene_id] = (g.start, g.end, g.score)
+        else:
+            gene_spans[g.gene_id] = (min(cur[0], g.start), max(cur[1], g.end), max(cur[2], g.score))
+    emitted_genes: set[str] = set()
     with open(out_gtf, "w", encoding="utf-8", errors="surrogateescape") as fh:
         for g in genes:
             if not g.exons:
                 continue
-            tid = f"{g.gene_id}.t1"
+            tid = _transcript_id(g)
             g_attr = f'gene_id "{g.gene_id}";'
             t_attr = f'gene_id "{g.gene_id}"; transcript_id "{tid}";'
-            fh.write(
-                f"{g.chrom}\tSCANSION\tgene\t{g.start}\t{g.end}\t{g.score:.2f}\t{g.strand}\t.\t{g_attr}\n"
-            )
+            if g.gene_id not in emitted_genes:
+                emitted_genes.add(g.gene_id)
+                gs, ge, gsc = gene_spans[g.gene_id]
+                fh.write(
+                    f"{g.chrom}\tSCANSION\tgene\t{gs}\t{ge}\t{gsc:.2f}\t{g.strand}\t.\t{g_attr}\n"
+                )
             fh.write(
                 f"{g.chrom}\tSCANSION\ttranscript\t{g.start}\t{g.end}\t{g.score:.2f}\t{g.strand}\t.\t{t_attr}\n"
             )

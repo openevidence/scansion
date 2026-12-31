@@ -83,7 +83,7 @@ struct IntronModel {
             z += std::pow(double(d) + l0, -alpha) * std::exp(-gamma * d);
         }
         double x = 2000.0;
-        while (x < 2e6) {
+        while (x < 1e7) {
             double step = std::max(1.0, x * 0.02);
             double xm = x + 0.5 * step;
             z += step * std::pow(xm + l0, -alpha) * std::exp(-gamma * xm);
@@ -154,7 +154,7 @@ struct IntronModel {
         std::vector<int> vals;
         vals.reserve(lengths.size());
         for (const auto& [len, w] : lengths) {
-            if (len >= 20 && len <= 1000000 && w > 0.05) vals.push_back(len);
+            if (len >= 20 && w > 0.05) vals.push_back(len);
         }
         if (vals.size() < 10) {
             update_norm();
@@ -189,7 +189,7 @@ struct IntronModel {
               ? std::clamp(1.0 + double(hill_n) / hill_sum, 1.05, 1.55)
               : 1.35;
         int p98 = vals[(vals.size() * 98) / 100];
-        gamma = std::clamp(1.0 / std::max(150000.0, double(p98) * 4.0), 1e-6, 6.7e-6);
+        gamma = std::clamp(1.0 / std::max(150000.0, double(p98) * 4.0), 1e-7, 6.7e-6);
         l0 = std::clamp(double(p25) * 0.5, 20.0, 250.0);
 
         // 10-step 1D EM smoothly learns component weights & rates across compact and long-intron genomes identically!
@@ -243,6 +243,17 @@ struct SparseEvent {
     float bnd_score;
 };
 
+struct PredictedIsoform {
+    std::vector<std::pair<uint32_t, uint32_t>> exons; // 0-based [start, end) on forward genome coords
+    double score_nats = 0.0;
+    double coding_nats = 0.0;
+    double evidence_nats = 0.0;
+    double rna_evidence_nats = 0.0;
+    double alt_rna_nats = 0.0; // log Bayes factor of the weakest junction that .t1 does not use
+    bool partial_5p = false;
+    bool partial_3p = false;
+};
+
 struct PredictedGene {
     std::string chrom;
     char strand = '+';
@@ -253,6 +264,7 @@ struct PredictedGene {
     double rna_evidence_nats = 0.0;
     bool partial_5p = false;
     bool partial_3p = false;
+    std::vector<PredictedIsoform> alt_isoforms; // posterior/RNA-supported alternative coding isoforms (.t2, .t3, ...)
 };
 
 inline std::vector<SparseEvent> extract_sparse_events(

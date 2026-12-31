@@ -2,6 +2,23 @@
 
 All notable changes and historical benchmark tables for SCANSION are documented in this file.
 
+## 1.7.4 (2026-12-31)
+
+### Added
+- **Seam-free decoding of whole chromosomes (`_core/fb_mea.hpp`, `_core/engine.hpp`, `_core/intron_dp.hpp`):** Chromosomes above about 5 Mb used to be decoded in overlapping 4 Mb windows, which truncated genes longer than the overlap, and introns above 1 Mb were never considered. The forward and backward recursions now carry their state across tile boundaries, so partition function, posteriors, genes and scores equal an uncut decode to 1e-6 nats for a splice site, start or stop at any offset from a boundary, including chromosomes with megabase assembly gaps. There is no intron length cap: candidate introns are found by a lossless max-tree search.
+- **Alternative isoforms from RNA junctions (`_core/fb_mea.hpp`, `_core/engine.hpp`, `_core/main.cpp`, `api.py`, `io.py`):** With `--rna`, a locus can report `.t2`, `.t3`, ... beside its primary transcript, including mutually exclusive exons that need two alternative junctions at once. An isoform differs from `.t1` only where reads support it. It must pass the decoy threshold as a complete transcript, and its weakest alternative junction must pass an e-value test (e-BH) at the same `--fdr`. GFF3, GTF, `--faa`, `--cds` and Merkle checksums cover every isoform.
+- **Genes nested in long introns (`_core/engine.hpp`):** Introns above 10 kb of called genes are decoded once more on their own. A same-strand gene found inside must pass the same decoy threshold, must not overlap any host isoform, and must not be joined to the host by an RNA junction.
+
+### Changed
+- **Runtime and memory:** Decoder memory is bounded by the number of threads, not by chromosome length. The recursions now run in order along each chromosome, so on 60 threads the 152 Mb maize chromosome 10 takes about 10% longer than in v1.7.3. On 8 threads, average runtime over the 27-genome benchmark is no higher.
+- **FASTA whitespace (`io.py`, `_core/main.cpp`):** Spaces and tabs inside sequence lines are ignored by the core and the Python writers alike. Reading is linear in file size for sequences on one unwrapped line and independent of buffer boundaries.
+- **`--faa` header IDs:** A gene's primary protein keeps the gene ID, as before; alternative isoforms use their transcript ID. `--cds` headers always use transcript IDs, as before.
+
+### Fixed
+- **Errors while reading network score tracks** inside a parallel decode are reported instead of terminating the process.
+- **`benchmarks/reproduce.py` ([#21](https://github.com/openevidence/scansion/issues/21)):** `CDS` rows with several parents count for every parent, and the locus key no longer depends on parent order or on `PYTHONHASHSEED`.
+- **`.pbx` reader:** Overlapping shards whose total compressed size exceeds the file are rejected before allocation.
+
 ## 1.7.3 — 2026-12-29
 
 ### Workflow Compliance, Soft-Masking, High-Core Scaling & Streaming I/O
