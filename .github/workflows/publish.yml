@@ -23,6 +23,7 @@ jobs:
   build_wheels:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
     steps:
@@ -36,7 +37,8 @@ jobs:
           CIBW_ARCHS_LINUX: x86_64
           CIBW_SKIP: "*-musllinux_* pp* *-manylinux_i686"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-          CIBW_ENVIRONMENT: "SCANSION_REQUIRE_OPENMP=1"
+          CIBW_ENVIRONMENT_LINUX: "SCANSION_REQUIRE_OPENMP=1"
+          CIBW_ENVIRONMENT_MACOS: "SCANSION_REQUIRE_OPENMP=1 MACOSX_DEPLOYMENT_TARGET=15.0"
           CIBW_TEST_COMMAND: >-
             python -c "import os, random, struct, subprocess, sys, tempfile;
             from pathlib import Path;
