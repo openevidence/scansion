@@ -79,7 +79,9 @@ def test_termination_reason_short_and_null_inputs(tmp_path: Path):
 
 def test_repeat_code_bit0_parity_and_rc_entropy_no_openmp(tmp_path: Path):
     """build_repeat_code bit 0 matches build_repeat_mask; dinuc_entropy_norm is RC-invariant and compiles without -fopenmp."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_rep.cpp"
     exe = tmp_path / "chk_rep"
     cpp = (
@@ -117,7 +119,9 @@ def test_repeat_code_bit0_parity_and_rc_entropy_no_openmp(tmp_path: Path):
 
 def test_fb_mea_recovers_long_internal_and_initial_exons(tmp_path: Path):
     """FB-MEA must retain internal exons past the exon-length prior flat tail (>15 kb)."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_long_ex.cpp"
     exe = tmp_path / "chk_long_ex"
     src.write_text(
@@ -160,7 +164,9 @@ def test_fb_mea_recovers_long_internal_and_initial_exons(tmp_path: Path):
 
 def test_fb_mea_lncrna_track_invariant_to_unsupported_background_donors(tmp_path: Path):
     """FB-MEA competing RNA-driven noncoding track must not accumulate mass across unrelated background donors."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_nc.cpp"
     exe = tmp_path / "chk_nc"
     src.write_text(
@@ -205,7 +211,9 @@ def test_fb_mea_lncrna_track_invariant_to_unsupported_background_donors(tmp_path
 
 def test_fb_mea_recovers_long_initial_and_partial_5p_exons(tmp_path: Path):
     """FB-MEA must also retain >15 kb initial exons (with ATG) and 5'-partial exons (no ATG)."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_long_init.cpp"
     exe = tmp_path / "chk_long_init"
     src.write_text(
@@ -247,7 +255,9 @@ def test_fb_mea_recovers_long_initial_and_partial_5p_exons(tmp_path: Path):
 
 def test_merged_rna_protein_intron_share_and_phase_minus1_protein(tmp_path: Path):
     """Merged RNA+protein intron retains exact RNA share in rna_evidence_nats; phase -1 protein-only has 0 RNA share."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_ev_share.cpp"
     exe = tmp_path / "chk_ev_share"
     src.write_text(
@@ -353,7 +363,9 @@ def test_tandem_sanov_kl_threshold_properties(tmp_path: Path):
     """tandem_q_threshold must satisfy exact Sanov/Chernoff KL equality and strict monotonicity."""
     import shutil
     import pytest
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cxx = next((c for c in ("x86_64-conda-linux-gnu-g++", "g++", "clang++") if shutil.which(c)), None)
     if cxx is None:
         pytest.skip("no C++20 compiler found")

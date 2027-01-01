@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import numpy as np
 
 from ._pbx import CODEC_ZSTD, PbxError, PbxReader, _has_zstd, is_pbx_source
+from .io import open_text_in, open_text_out
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,7 @@ def _lookup_pbx_gene(
 def load_gene_id_map_tsv(tsv_path: str | os.PathLike[str]) -> Dict[str, str]:
     """Load a 2-column TSV mapping predicted GFF3 gene IDs to `.pbx` gene symbols/IDs."""
     mp: Dict[str, str] = {}
-    with open(tsv_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_in(tsv_path) as fh:
         for ln in fh:
             s = ln.strip()
             if not s or s.startswith("#"):
@@ -173,7 +174,7 @@ def map_genes_by_reference_gff(
     for O(log M + k) overlap lookup per predicted gene.
     """
     ref_raw: Dict[Tuple[str, str], List[Tuple[int, int, int, str]]] = {}
-    with open(ref_gff, "r", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_in(ref_gff) as fh:
         for ln in fh:
             if not ln or ln.startswith("#"):
                 continue
@@ -216,7 +217,7 @@ def map_genes_by_reference_gff(
         ref_idx[key] = (starts, pmax, rows)
 
     out: Dict[str, str] = {}
-    with open(pred_gff3, "r", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_in(pred_gff3) as fh:
         for ln in fh:
             if not ln or ln.startswith("#"):
                 continue
@@ -276,7 +277,9 @@ def annotate_with_pbx(
     if isinstance(prediction_or_gff3, (str, os.PathLike)):
         in_gff = Path(prediction_or_gff3)
         seen: set[str] = set()
-        for ln in in_gff.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        with open_text_in(in_gff) as _igf:
+            _in_lines = _igf.read().splitlines()
+        for ln in _in_lines:
             if not ln or ln.startswith("#"):
                 continue
             cols = ln.split("\t")
@@ -348,7 +351,9 @@ def annotate_with_pbx(
             raise ValueError("output_gff3 requires an existing input GFF3 path or AnnotationResult with gff3_path.")
         out_path = Path(output_gff3)
         out_lines: List[str] = []
-        for ln in Path(in_gff).read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True):
+        with open_text_in(in_gff) as _src_gf:
+            _src_lines = _src_gf.readlines()
+        for ln in _src_lines:
             if not ln or ln.startswith("#"):
                 out_lines.append(ln)
                 continue
@@ -371,7 +376,10 @@ def annotate_with_pbx(
                 out_lines.append("\t".join(cols) + "\n")
                 continue
             out_lines.append(ln)
-        out_path.write_text("".join(out_lines), encoding="utf-8", errors="surrogateescape")
+        from .provenance import refresh_gff3_feature_integrity
+        out_lines = refresh_gff3_feature_integrity(out_lines)
+        with open_text_out(out_path) as _of:
+            _of.write("".join(out_lines))
 
     if gene_entries and not matched:
         print("[SCANSION] Warning: 0 predicted genes matched `.pbx` gene IDs/names; pass --gene-id-map <tsv> or --reference-gff <gff3> to map generated scansion_g* IDs.", file=sys.stderr)

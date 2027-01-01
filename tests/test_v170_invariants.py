@@ -46,35 +46,57 @@ def _make_multi_contig_spliced(seed: int = 20261221) -> list[tuple[str, str]]:
 
 
 def _make_intron_stub(mode: str, seed: int = 0):
-    import onnxruntime as ort
+    import subprocess, tempfile
+    from scansion.api import _locate_core_binary
+    from scansion.universal import _score_raw_call_via_hook
     mp, _ = _load_bundled_model(None, prefer_gpu_fp16=False)
-    so = ort.SessionOptions(); so.intra_op_num_threads = 2; so.inter_op_num_threads = 1
-    sess = ort.InferenceSession(str(mp), sess_options=so, providers=["CPUExecutionProvider"])
-    in_name = sess.get_inputs()[0].name
-    in_ch = int(sess.get_inputs()[0].shape[1])
+    cb = _locate_core_binary()
     rng = np.random.default_rng(seed)
 
     def _sc(x: np.ndarray, _off: int) -> np.ndarray:
-        oh = np.zeros((1, in_ch, len(x)), dtype=np.float32)
-        oh[0, :4, :] = OH_LUT[x].T
-        if in_ch >= 6:
-            oh[0, 4, :] = 1.0
-            oh[0, 5, :] = 1.0
-        lg = sess.run(None, {in_name: oh})[0][0].copy()
-        assert lg.shape[0] == 7
+        L = len(x)
+        lg = np.full((7, L), -3.0, dtype=np.float32)
+        lg[3, :] = 0.0
+        lg[4:, :] = -8.0
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            dfa = td / "d.fa"
+            dfa.write_text(">d\n" + ("ACGT" * 60) + "\n")
+            proc = subprocess.Popen(
+                [str(cb), "-i", str(dfa), "-o", str(td / "o.gff3"), "--diag", str(td / "d.json"),
+                 "-t", "2", "--universal-hook", str(td), "--neural-model", str(mp)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                assert proc.stdout is not None and proc.stdin is not None
+                for ln in proc.stdout:
+                    if ln.strip() == "UNIVERSAL_PLAN_READY":
+                        break
+                ((bf0, bf1, bf2, ib0), sites) = _score_raw_call_via_hook(proc, td, [x], [[(0, L)]], True)[0]
+                proc.communicate(input="ABSTAIN\n", timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        lg[0, :] = bf0.astype(np.float32) / 8.0
+        lg[1, :] = bf1.astype(np.float32) / 8.0
+        lg[2, :] = bf2.astype(np.float32) / 8.0
+        if ib0 is not None:
+            lg[3, :] = ib0.astype(np.float32) / 8.0
+        for ch_i, kc in ((4, "D"), (5, "A"), (6, "S")):
+            pa, sa = sites[kc]
+            if len(pa) > 0:
+                lg[ch_i, pa] = sa
         if mode == "zero":
             lg[3, :] = 0.0
         elif mode == "const_plus5":
             lg[3, :] = 5.0
         elif mode == "cds_leak":
-            # +5.0 on CDS AND +3.0 on true introns (0.0 on intergenic): passes intron-vs-IG cleanly,
-            # so ONLY the within-gene intron-vs-CDS gate (ic_ok) blocks s_int > 0!
             cds_m = (np.max(lg[0:3], axis=0) > 0.0)
             int_m = (~cds_m) & (lg[3, :] > 0.5)
             lg[3, :] = np.where(cds_m, 5.0, np.where(int_m, 3.0, 0.0)).astype(np.float32)
         elif mode == "junk50k":
-            ib = np.empty(len(x), dtype=np.float32)
-            for p0 in range(0, len(x), 50000):
+            ib = np.empty(L, dtype=np.float32)
+            for p0 in range(0, L, 50000):
                 ib[p0 : p0 + 50000] = float(rng.normal(0.0, 2.0))
             lg[3, :] = ib
         return lg

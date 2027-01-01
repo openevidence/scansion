@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 from pathlib import Path
-from typing import Dict, Iterator, List, Sequence, Tuple
+from typing import Dict, Iterator, List, Sequence, TextIO, Tuple
 
 RC_TABLE = str.maketrans("ACGTURYSWKMBDHVNacgturyswkmbdhvn", "TGCAAYRSWMKVHDBNtgcaayrswmkvhdbn")
 
@@ -32,12 +33,91 @@ INITIATOR_CODONS: Dict[int, frozenset[str]] = {
     4: frozenset({"ATG", "GTG", "TTG", "TTA", "CTG"}),
 }
 
+def is_gzip_file(path: str | Path) -> bool:
+    """Detect gzip streams by `\x1f\x8b` magic bytes regardless of file extension."""
+    p = Path(path)
+    if not p.is_file():
+        return False
+    with open(p, "rb") as fh:
+        return fh.read(2) == b"\x1f\x8b"
+
+
+def open_binary_in(path: str | Path):
+    """Open `path` as binary stream, transparently decompressing `\x1f\x8b` gzip."""
+    p = Path(path)
+    if p.is_dir():
+        raise IsADirectoryError(f"Expected file path, got directory: {p}")
+    if not p.exists():
+        raise FileNotFoundError(f"Input file not found: {p}")
+    if is_gzip_file(p) or str(p).lower().endswith(".gz"):
+        return gzip.open(p, "rb") if is_gzip_file(p) else open(p, "rb")
+    return open(p, "rb")
+
+
+def open_text_in(path: str | Path) -> TextIO:
+    """Open `path` as UTF-8 text stream, transparently decompressing `\x1f\x8b` gzip."""
+    p = Path(path)
+    if p.is_dir():
+        raise IsADirectoryError(f"Expected file path, got directory: {p}")
+    if not p.exists():
+        raise FileNotFoundError(f"Input file not found: {p}")
+    if str(p).lower().endswith(".gz") and p.stat().st_size > 0 and not is_gzip_file(p):
+        raise ValueError(f"Invalid or corrupt gzip file (missing gzip magic bytes): {p}")
+    if is_gzip_file(p):
+        return gzip.open(p, "rt", encoding="utf-8", errors="surrogateescape")
+    return open(p, "r", encoding="utf-8", errors="surrogateescape")
+
+
+@contextlib.contextmanager
+def open_text_out(path: str | Path) -> Iterator[TextIO]:
+    """Open `path` for writing UTF-8 text, writing genuine `\x1f\x8b` gzip when `path` ends with `.gz`."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if str(p).lower().endswith(".gz"):
+        with gzip.open(p, "wt", encoding="utf-8", errors="surrogateescape", compresslevel=6) as fh:
+            yield fh
+    else:
+        with open(p, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            yield fh
+
+
+def validate_fasta_file(path: str | Path, *, require_bases: bool = False) -> None:
+    """Validate that `path` is an existing readable FASTA (plain or gzip) without binary/corrupt bytes."""
+    p = Path(path)
+    if p.is_dir():
+        raise IsADirectoryError(f"Genome FASTA path is a directory: {p}")
+    if not p.is_file():
+        raise FileNotFoundError(f"Genome FASTA not found: {p}")
+    if str(p).lower().endswith(".gz") and p.stat().st_size > 0 and not is_gzip_file(p):
+        raise ValueError(f"Invalid or corrupt gzip FASTA (missing gzip magic bytes): {p}")
+    if str(p).lower().endswith(".gz") and p.stat().st_size == 0:
+        raise ValueError(f"Empty gzip FASTA input (0 bytes): {p}")
+    tot_bases = 0
+    try:
+        for _chrom, buf in _iter_fasta_bytes(p, strict=True):
+            tot_bases += len(buf)
+    except (gzip.BadGzipFile, EOFError, zlib_err()) as exc:
+        raise ValueError(f"Corrupt or truncated gzip FASTA '{p}': {exc}") from exc
+    if require_bases and tot_bases == 0:
+        raise ValueError(f"Empty or header-only FASTA input (0 sequence bases): {p}")
+
+
+def zlib_err():
+    import zlib
+    return zlib.error
+
 
 def revcomp(seq: str) -> str:
     return seq.translate(RC_TABLE)[::-1]
 
 
-def _iter_fasta_bytes(path: str | Path) -> Iterator[Tuple[str, bytearray]]:
+# Fast C-level byte tables for strict FASTA validation:
+# 1) Control bytes < 0x20 other than \t\n\v\f\r (plus 0x7f DEL) are forbidden anywhere (headers & sequences).
+_BAD_CTRL_BYTES = bytes([b for b in range(0x20) if b not in (9, 10, 11, 12, 13)] + [0x7F])
+
+
+
+def _iter_fasta_bytes(path: str | Path, *, strict: bool = False) -> Iterator[Tuple[str, bytearray]]:
     """Stream `(contig_name, raw_sequence_bytearray)` one contig at a time with minimal Python RSS."""
     seen: set[str] = set()
     cur: str | None = None
@@ -62,14 +142,25 @@ def _iter_fasta_bytes(path: str | Path) -> Iterator[Tuple[str, bytearray]]:
         name = (hdr[:sp] if sp != -1 else hdr) if hdr else f"contig_{len(seen) + 1}"
         return name, bytearray()
 
-    # Universal newlines, linear in file size at any line length. Only a header is ever buffered across chunks;
-    # sequence bytes go straight into `buf` without their whitespace, exactly as the native core reads them.
-    opener = gzip.open if str(path).lower().endswith(".gz") else open
+    p = Path(path)
+    if p.is_dir():
+        raise IsADirectoryError(f"Expected FASTA file, got directory: {p}")
+    if p.is_file():
+        if strict and str(p).lower().endswith(".gz") and p.stat().st_size > 0 and not is_gzip_file(p):
+            raise ValueError(f"Invalid or corrupt gzip FASTA: {p}")
+        opener = gzip.open if is_gzip_file(p) else open
+    else:
+        opener = open
     with opener(path, "rb") as fh:
-        hdr: bytearray | None = None  # header line being read
+        hdr: bytearray | None = None
         at_line_start = True
         after_cr = False
         while chunk := fh.read(1 << 20):
+            if strict:
+                if b"\x00" in chunk:
+                    raise ValueError(f"Binary NUL byte in FASTA input: {p}")
+                if len(chunk.translate(None, _BAD_CTRL_BYTES)) != len(chunk):
+                    raise ValueError(f"Invalid binary control byte in FASTA input: {p}")
             if after_cr and chunk.startswith(b"\n"):
                 chunk = chunk[1:]
             after_cr = chunk.endswith(b"\r")
@@ -144,7 +235,6 @@ def _extract_spliced_cds_streaming(
     genes: Sequence["GenePrediction"],
     genome_fasta: str | Path,
 ) -> List[str | None]:
-    """Stream `genome_fasta` one contig at a time, holding only compact spliced CDS slices (~O(total_cds))."""
     by_chrom: Dict[str, List[int]] = {}
     for idx, g in enumerate(genes):
         if g.exons:
@@ -186,14 +276,10 @@ def write_proteins_fasta(
     out_faa: str | Path,
     genetic_code: int = 1,
 ) -> int:
-    """Write protein sequences (`.faa`), streaming `genome_fasta` one contig at a time.
-
-    The primary transcript (`.t1`) is headed by its gene ID and every alternative isoform by its transcript ID, so a
-    gene's ID always names one protein, whether or not the gene has isoforms.
-    """
+    """Write protein sequences (`.faa` or `.faa.gz`), streaming `genome_fasta` one contig at a time."""
     spliced_all = _extract_spliced_cds_streaming(genes, genome_fasta)
     written = 0
-    with open(out_faa, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_out(out_faa) as fh:
         for g, spliced in zip(genes, spliced_all):
             if not spliced:
                 continue
@@ -218,10 +304,10 @@ def write_cds_fasta(
     genome_fasta: str | Path,
     out_cds: str | Path,
 ) -> int:
-    """Write spliced nucleotide CDS sequences (`.fna`), one record per transcript headed by its transcript ID."""
+    """Write spliced nucleotide CDS sequences (`.fna` or `.fna.gz`), one record per transcript."""
     spliced_all = _extract_spliced_cds_streaming(genes, genome_fasta)
     written = 0
-    with open(out_cds, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_out(out_cds) as fh:
         for g, spliced in zip(genes, spliced_all):
             if not spliced:
                 continue
@@ -243,7 +329,6 @@ def _take_transcript_end(
     n_bp: int,
     from_5p: bool,
 ) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
-    """Slice `n_bp` bases from the 5' or 3' end of transcript-ordered exons, returning `(codon_parts, trimmed_exons)`."""
     if from_5p:
         rem = n_bp
         parts: List[Tuple[int, int]] = []
@@ -265,7 +350,6 @@ def _take_transcript_end(
                     trimmed.append((s, e - take))
                 rem -= take
         return parts, trimmed
-    # From 3' end: walk exons from 3' back to 5'
     rem = n_bp
     parts_rev: List[Tuple[int, int]] = []
     trimmed_rev: List[Tuple[int, int]] = []
@@ -291,11 +375,7 @@ def _take_transcript_end(
 
 
 def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
-    """Write GTF2.2-compliant gene/transcript/exon/CDS/start_codon/stop_codon annotations.
-
-    Per GTF2.2, `CDS` excludes the 3-bp terminal stop codon on complete 3' transcripts, and
-    `start_codon` / `stop_codon` features are emitted cleanly (including split codons across splice junctions).
-    """
+    """Write GTF2.2-compliant gene/transcript/exon/CDS/start_codon/stop_codon annotations (`.gtf` or `.gtf.gz`)."""
     gene_spans: Dict[str, Tuple[int, int, float]] = {}
     for g in genes:
         if not g.exons:
@@ -306,7 +386,7 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
         else:
             gene_spans[g.gene_id] = (min(cur[0], g.start), max(cur[1], g.end), max(cur[2], g.score))
     emitted_genes: set[str] = set()
-    with open(out_gtf, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_out(out_gtf) as fh:
         for g in genes:
             if not g.exons:
                 continue
@@ -316,16 +396,10 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
             if g.gene_id not in emitted_genes:
                 emitted_genes.add(g.gene_id)
                 gs, ge, gsc = gene_spans[g.gene_id]
-                fh.write(
-                    f"{g.chrom}\tSCANSION\tgene\t{gs}\t{ge}\t{gsc:.2f}\t{g.strand}\t.\t{g_attr}\n"
-                )
-            fh.write(
-                f"{g.chrom}\tSCANSION\ttranscript\t{g.start}\t{g.end}\t{g.score:.2f}\t{g.strand}\t.\t{t_attr}\n"
-            )
+                fh.write(f"{g.chrom}\tSCANSION\tgene\t{gs}\t{ge}\t{gsc:.2f}\t{g.strand}\t.\t{g_attr}\n")
+            fh.write(f"{g.chrom}\tSCANSION\ttranscript\t{g.start}\t{g.end}\t{g.score:.2f}\t{g.strand}\t.\t{t_attr}\n")
             for s, e in g.exons:
-                fh.write(
-                    f"{g.chrom}\tSCANSION\texon\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t.\t{t_attr}\n"
-                )
+                fh.write(f"{g.chrom}\tSCANSION\texon\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t.\t{t_attr}\n")
 
             exons_tx = list(g.exons) if g.strand == "+" else list(reversed(g.exons))
             p5 = bool(getattr(g, "partial_5p", False))
@@ -333,7 +407,6 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
             init_ph = _first_exon_phase(g)
             total_bp = sum(e - s + 1 for s, e in exons_tx)
 
-            # Separate 3-bp stop_codon from CDS on complete 3' transcripts (GTF2.2 spec!)
             stop_parts: List[Tuple[int, int]] = []
             cds_tx = exons_tx
             if not p3 and total_bp >= 3:
@@ -343,7 +416,6 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
             if not p5 and init_ph == 0 and total_bp >= 3:
                 start_parts, _ = _take_transcript_end(exons_tx, g.strand, 3, from_5p=True)
 
-            # Compute exact GTF2.2 frame in transcript order honoring initial GFF3 phase
             cds_with_ph: List[Tuple[int, int, int]] = []
             cum = (3 - init_ph) % 3
             for s, e in cds_tx:
@@ -352,9 +424,7 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
                 cum += e - s + 1
             cds_with_ph.sort(key=lambda x: (x[0], x[1]))
             for s, e, ph in cds_with_ph:
-                fh.write(
-                    f"{g.chrom}\tSCANSION\tCDS\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t{ph}\t{t_attr}\n"
-                )
+                fh.write(f"{g.chrom}\tSCANSION\tCDS\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t{ph}\t{t_attr}\n")
 
             if start_parts:
                 sc_cum = 0
@@ -364,9 +434,7 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
                     sc_cum += e - s + 1
                 sp_ph.sort(key=lambda x: (x[0], x[1]))
                 for s, e, ph in sp_ph:
-                    fh.write(
-                        f"{g.chrom}\tSCANSION\tstart_codon\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t{ph}\t{t_attr}\n"
-                    )
+                    fh.write(f"{g.chrom}\tSCANSION\tstart_codon\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t{ph}\t{t_attr}\n")
 
             if stop_parts:
                 st_cum = 0
@@ -376,6 +444,4 @@ def write_gtf(genes: Sequence["GenePrediction"], out_gtf: str | Path) -> None:
                     st_cum += e - s + 1
                 st_ph.sort(key=lambda x: (x[0], x[1]))
                 for s, e, ph in st_ph:
-                    fh.write(
-                        f"{g.chrom}\tSCANSION\tstop_codon\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t{ph}\t{t_attr}\n"
-                    )
+                    fh.write(f"{g.chrom}\tSCANSION\tstop_codon\t{s}\t{e}\t{g.score:.2f}\t{g.strand}\t{ph}\t{t_attr}\n")

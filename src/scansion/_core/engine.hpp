@@ -20,6 +20,8 @@ static_assert(sizeof(off_t) >= 8, "SCANSION requires 64-bit off_t for streaming 
 #include "evidence.hpp"
 #include "intron_dp.hpp"
 #include "fb_mea.hpp"
+#include "neural_model.hpp"
+#include <functional>
 #include <algorithm>
 #ifdef _OPENMP
 #include <omp.h>
@@ -55,6 +57,7 @@ struct EngineConfig {
     std::string universal_plan_dir;   // Internal: dump canonical metadata, base sites, and Stage-3 decoy slices
     std::string universal_apply_dir;
     std::string universal_hook_dir;  // Internal: apply neural site + frame-body potentials symmetrically to contigs & decoys
+    std::string neural_model_path;   // Native C++20 .smod bundle path
 };
 
 struct EngineDiagnostics {
@@ -513,7 +516,16 @@ inline void fit_boundary_models_from_genes(
     BoundarySuite& bnd,
     bool enable_splicing,
     bool fit_irls,
-    const GeneticCode& gcode = GeneticCode::from_table(1)
+    const GeneticCode& gcode = GeneticCode::from_table(1),
+    double ub_w_start = 0.0,
+    double ub_temp_s  = 1.0,
+    const std::function<bool(size_t, bool, uint32_t, float&)>* ub_find_s = nullptr,
+    double ub_w_donor = 0.0,
+    double ub_temp_d  = 1.0,
+    const std::function<bool(size_t, bool, uint32_t, float&)>* ub_find_d = nullptr,
+    double ub_w_acc   = 0.0,
+    double ub_temp_a  = 1.0,
+    const std::function<bool(size_t, bool, uint32_t, float&)>* ub_find_a = nullptr
 ) {
     float saved_u1 = bnd.bg_u1_mean, saved_ppt = bnd.bg_ppt_mean, saved_rbs = bnd.bg_rbs_mean;
     float saved_dz = bnd.bg_don_phy_logz, saved_az = bnd.bg_acc_phy_logz;
@@ -526,11 +538,16 @@ inline void fit_boundary_models_from_genes(
     name_to_idx.reserve(NC * 2);
     for (size_t i = 0; i < NC; ++i) name_to_idx[contigs[i].name] = i;
 
+    struct StartEx { uint32_t sp; uint8_t sub; uint32_t ex1_end; };
+    struct IntBound { uint32_t dp, ap, ex_lo, ex_hi; };
     struct PosSets {
-        std::vector<std::pair<uint32_t, uint8_t>> starts;
+        std::vector<StartEx> starts;
         std::vector<uint32_t> stops;
+        std::vector<uint32_t> multi_stops;
         std::vector<std::pair<uint32_t, uint8_t>> donors;
         std::vector<std::pair<uint32_t, uint8_t>> accs;
+        std::vector<IntBound> intron_bounds;
+        std::vector<std::pair<uint32_t, uint32_t>> int_wins;
         std::vector<std::pair<uint32_t, uint32_t>> gene_wins;
     };
     std::vector<std::array<PosSets, 2>> pos_sets(NC);
@@ -582,7 +599,7 @@ inline void fit_boundary_models_from_genes(
                 if (b0 == 0 && b1 == 3 && b2 == 2) { cnt_atg += 1.0; sub = 0; }
                 else if (b0 == 2 && b1 == 3 && b2 == 2) { cnt_gtg += 1.0; sub = 1; }
                 else if (b0 == 3 && b1 == 3 && b2 == 2) { cnt_ttg += 1.0; sub = 2; }
-                ps.starts.push_back({sp, sub});
+                ps.starts.push_back({sp, sub, sex[0].second});
                 if (sub == 0 || (!enable_splicing && (sub == 1 || sub == 2))) bnd.start_wam.add(seq.data(), L, sp, 1.0, true);
                 if (!enable_splicing && sp >= 36) {
                     double rx = double(rbs_positional_excess(seq.data(), L, sp));
@@ -594,17 +611,23 @@ inline void fit_boundary_models_from_genes(
                 uint32_t ep = sex.back().second - 3;
                 ps.stops.push_back(ep);
                 bnd.stop_wam.add(seq.data(), L, ep, 1.0, true);
+                if (enable_splicing && sex.size() >= 2) {
+                    ps.multi_stops.push_back(ep);
+                    bnd.stop_utr_wam.add(seq.data(), L, ep, 1.0, true);
+                }
             }
             if (enable_splicing && sex.size() >= 2) {
                 for (size_t e = 0; e + 1 < sex.size(); ++e) {
                     uint32_t dp = sex[e].second;
                     uint32_t ap = (sex[e + 1].first >= 2) ? (sex[e + 1].first - 2) : 0;
                     if (dp + 2 <= L && ap + 2 <= L && ap > dp + 10 && splice_wams_clean(seq.data(), L, dp, ap)) {
+                        if (ap > dp + 24) ps.int_wins.push_back({dp + 9, ap - 12});
                         uint8_t d0 = seq[dp], d1 = seq[dp + 1], a0 = seq[ap], a1 = seq[ap + 1];
                         if (d0 == 2 && d1 == 3 && a0 == 0 && a1 == 2) {
                             cnt_gt += 1.0;
                             ps.donors.push_back({dp, 0});
                             ps.accs.push_back({ap, 0});
+                            ps.intron_bounds.push_back({dp, ap, sex[e].first, sex[e + 1].second});
                             bnd.donor_wam.add(seq.data(), L, dp, 1.0, true);
                             bnd.donor_m1p5.add(seq.data(), L, dp, -1, 4, 1.0, true);
                             bnd.acc_wam.add(seq.data(), L, ap, 1.0, true);
@@ -691,7 +714,39 @@ inline void fit_boundary_models_from_genes(
     bnd.donor_m1p5.finalize();
     bnd.acc_wam.finalize();
     bnd.start_wam.finalize();
+    if (enable_splicing) {
+        size_t tot_int_bp = 0;
+        for (size_t ci = 0; ci < NC; ++ci)
+            for (int st = 0; st < 2; ++st)
+                for (const auto& [ilo, ihi] : pos_sets[ci][st].int_wins)
+                    if (ihi > ilo) tot_int_bp += (ihi - ilo);
+        const size_t int_bg_step = (tot_int_bp > 0) ? std::max<size_t>(1, tot_int_bp / 120000) : 3;
+        for (size_t ci = 0; ci < NC; ++ci) {
+            const auto& fwd = contigs[ci].seq;
+            const size_t L = fwd.size();
+            if (L < 80) continue;
+            for (int st = 0; st < 2; ++st) {
+                const bool is_m = (st == 1);
+                for (const auto& [ilo, ihi] : pos_sets[ci][st].int_wins) {
+                    for (size_t i = std::max<size_t>(12, ilo); i + 36 < L && i + 3 <= ihi; i += int_bg_step) {
+                        uint8_t b0 = is_m ? comp_base(fwd[L - 1 - i]) : fwd[i];
+                        uint8_t b1 = is_m ? comp_base(fwd[L - 2 - i]) : fwd[i + 1];
+                        uint8_t b2 = is_m ? comp_base(fwd[L - 3 - i]) : fwd[i + 2];
+                        if (is_stop_codon(b0, b1, b2, gcode)) {
+                            uint8_t w42[42];
+                            for (int k = 0; k < 42; ++k) {
+                                size_t q = i - 9 + size_t(k);
+                                w42[k] = is_m ? comp_base(fwd[L - 1 - q]) : fwd[q];
+                            }
+                            bnd.stop_utr_wam.add(w42, 42, 9, 1.0, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
     bnd.stop_wam.finalize();
+    bnd.stop_utr_wam.finalize();
 
     // Empirical Shine-Dalgarno RBS test
     double rbs_mean = (rbs_sig_n >= 15.0) ? (rbs_sig_sum / rbs_sig_n) : 0.0;
@@ -756,7 +811,6 @@ inline void fit_boundary_models_from_genes(
             for (int st = 0; st < 2; ++st) {
                 const bool is_m = (st == 1);
                 const auto& ps = pos_sets[ci][st];
-                const auto& plist = (mode == 0) ? ps.donors : (mode == 1 ? ps.accs : ps.starts);
                 auto add_pos = [&](size_t p, bool is_pos) {
                     if (p < 40 || p + 40 >= L) return;
                     uint8_t win[80];
@@ -767,9 +821,17 @@ inline void fit_boundary_models_from_genes(
                     if (p + buf < mid)      { wam_oof[0].add(win, 80, 40, 1.0, is_pos); if (mode == 0) pair_oof[0].add(win, 80, 40, -1, 4, 1.0, is_pos); }
                     else if (p > mid + buf) { wam_oof[1].add(win, 80, 40, 1.0, is_pos); if (mode == 0) pair_oof[1].add(win, 80, 40, -1, 4, 1.0, is_pos); }
                 };
-                for (const auto& [p, sub] : plist) {
-                    if (mode == 2 ? (sub != 0 && enable_splicing) : (sub != 0)) continue;
-                    add_pos(p, true);
+                if (mode == 2) {
+                    for (const auto& se : ps.starts) {
+                        if (se.sub != 0 && enable_splicing) continue;
+                        add_pos(se.sp, true);
+                    }
+                } else {
+                    const auto& plist = (mode == 0) ? ps.donors : ps.accs;
+                    for (const auto& [p, sub] : plist) {
+                        if (sub != 0) continue;
+                        add_pos(p, true);
+                    }
                 }
                 auto check_bg = [&](size_t i) {
                     if (i < 40 || i + 40 >= L) return;
@@ -806,15 +868,16 @@ inline void fit_boundary_models_from_genes(
             bool has_any_pos = false;
             for (int st = 0; st < 2; ++st) {
                 const auto& ps = pos_sets[ci][st];
-                if (!((mode == 0) ? ps.donors : (mode == 1 ? ps.accs : ps.starts)).empty()) has_any_pos = true;
+                const bool ne = (mode == 0) ? !ps.donors.empty() : (mode == 1 ? !ps.accs.empty() : !ps.starts.empty());
+                if (ne) has_any_pos = true;
             }
             if (!has_any_pos) continue;
 
             for (int st = 0; st < 2; ++st) {
                 const bool is_m = (st == 1);
                 const auto& ps = pos_sets[ci][st];
-                const auto& plist = (mode == 0) ? ps.donors : (mode == 1 ? ps.accs : ps.starts);
-                if (plist.empty() && ps.gene_wins.empty()) continue;
+                const size_t pl_sz = (mode == 0) ? ps.donors.size() : (mode == 1 ? ps.accs.size() : ps.starts.size());
+                if (pl_sz == 0 && ps.gene_wins.empty()) continue;
 
                 std::vector<uint8_t> rc_tmp;
                 const std::vector<uint8_t>& seq = is_m ? (rc_tmp = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
@@ -822,11 +885,12 @@ inline void fit_boundary_models_from_genes(
 
                 std::vector<uint8_t> pos_set(L, 0);
                 std::vector<std::pair<uint32_t, uint8_t>> cand;
-                for (size_t idx = 0; idx < plist.size(); ++idx) {
-                    if (plist[idx].first < L) pos_set[plist[idx].first] = 1;
-                    bool ok_sub = (mode == 2) ? (plist[idx].second == 0 || !enable_splicing) : (plist[idx].second == 0);
+                for (size_t idx = 0; idx < pl_sz; ++idx) {
+                    const uint32_t p = (mode == 2) ? ps.starts[idx].sp : ((mode == 0) ? ps.donors[idx].first : ps.accs[idx].first);
+                    const uint8_t sub = (mode == 2) ? ps.starts[idx].sub : ((mode == 0) ? ps.donors[idx].second : ps.accs[idx].second);
+                    if (p < L) pos_set[p] = 1;
+                    const bool ok_sub = (mode == 2) ? (sub == 0 || !enable_splicing) : (sub == 0);
                     if (ok_sub && idx % pos_stride == 0) {
-                        uint32_t p = plist[idx].first;
                         if (p >= 40 && p + 40 < L && (p + buf < mid || p > mid + buf)) {
                             cand.push_back({p, 1});
                         }
@@ -906,9 +970,152 @@ inline void fit_boundary_models_from_genes(
             double scale_lam = (s < 3) ? 30.0 : (s < 5 ? 80.0 : 250.0);
             for (int c = 0; c < IIR_CH; ++c) lam[1 + iir_off + s * IIR_CH + c] = scale_lam;
         }
-        if (mode == 0) bnd.donor_cal.fit(F_DIM, X_flat, y_f, sw_f, lam, pmean, 10.0f);
-        else if (mode == 1) bnd.acc_cal.fit(F_DIM, X_flat, y_f, sw_f, lam, pmean, 10.0f);
-        else {
+        if (mode == 0) {
+            bnd.donor_cal.fit(F_DIM, X_flat, y_f, sw_f, lam, pmean, 10.0f);
+            if (bnd.donor_cal.fitted && ub_find_d != nullptr) {
+                std::vector<std::array<float, DonorChoiceModel::PL_DIM>> pl_X, bg_pl_X;
+                std::vector<double> pl_off;
+                std::vector<size_t> grp_s, grp_m, grp_w;
+                const float zero_iir[IIR_FEAT_DIM] = {};
+                size_t n_neg_tot = 0;
+                for (float yv : y_f) if (yv <= 0.5f) ++n_neg_tot;
+                const size_t bg_stride = std::max<size_t>(1, n_neg_tot / 20000);
+                size_t neg_seen = 0;
+                for (size_t i = 0; i < y_f.size() && bg_pl_X.size() < 20000; ++i) {
+                    if (y_f[i] > 0.5f) continue;
+                    if (neg_seen++ % bg_stride == 0) {
+                        std::array<float, DonorChoiceModel::PL_DIM> bx{};
+                        for (int j = 0; j < DonorChoiceModel::PL_DIM; ++j) bx[j] = X_flat[i * F_DIM + j];
+                        bg_pl_X.push_back(bx);
+                    }
+                }
+                for (size_t ci = 0; ci < NC; ++ci) {
+                    const size_t L = contigs[ci].seq.size();
+                    if (L < 96) continue;
+                    const size_t mid = L / 2;
+                    for (int st = 0; st < 2; ++st) {
+                        const bool is_m = (st == 1);
+                        const auto& ib_list = pos_sets[ci][st].intron_bounds;
+                        if (ib_list.empty()) continue;
+                        std::vector<uint8_t> rc_tmp;
+                        const std::vector<uint8_t>& seq = is_m ? (rc_tmp = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
+                        for (size_t idx = 0; idx < ib_list.size(); idx += pos_stride) {
+                            const auto& ib = ib_list[idx];
+                            if (ib.dp < 40 || ib.dp + 40 >= L) continue;
+                            const size_t glo = std::max<size_t>({40, size_t(ib.ex_lo) + 6, (ib.dp > 42) ? (size_t(ib.dp) - 42) : 40});
+                            const size_t ghi = std::min<size_t>({L - 40, (ib.ap > 12) ? (size_t(ib.ap) - 12) : 0, size_t(ib.dp) + 42});
+                            if (ghi <= glo || ib.dp < glo || ib.dp > ghi) continue;
+                            std::vector<size_t> grp;
+                            size_t win_k = size_t(-1);
+                            for (size_t q = glo; q <= ghi; ++q) {
+                                if (q == size_t(ib.dp) || (seq[q] == 2 && seq[q + 1] == 3)) {
+                                    if (q == size_t(ib.dp)) win_k = grp.size();
+                                    grp.push_back(q);
+                                }
+                            }
+                            if (grp.size() < 2 || win_k == size_t(-1)) continue;
+                            grp_s.push_back(pl_X.size()); grp_m.push_back(grp.size()); grp_w.push_back(win_k);
+                            const WAM& wu = (ib.dp < mid) ? wam_oof[1] : wam_oof[0];
+                            const PairTable16& pu = (ib.dp < mid) ? pair_oof[1] : pair_oof[0];
+                            for (size_t cp : grp) {
+                                float wv = wu.score(seq.data(), L, cp, 3, 4);
+                                float pv = pu.score(seq.data(), L, cp, -1, 4);
+                                float feat[BoundarySuite::DON_RAW_DIM];
+                                bnd.donor_features(seq.data(), L, cp, wv, pv, zero_iir, feat);
+                                pl_X.push_back({feat[0], feat[1], feat[2]});
+                                const double base_llr = double(bnd.donor_cal.score_llr(feat));
+                                float nv_d = 0.0f;
+                                if (ub_w_donor > 0.0 && ub_find_d != nullptr && (*ub_find_d)(ci, is_m, uint32_t(cp), nv_d)) {
+                                    pl_off.push_back(ub_temp_d * ((1.0 - ub_w_donor) * base_llr + ub_w_donor * double(nv_d)));
+                                } else {
+                                    pl_off.push_back(base_llr);
+                                }
+                            }
+                        }
+                    }
+                }
+                const double sc_d = (ub_w_donor > 0.0 && ub_find_d != nullptr) ? (ub_temp_d * (1.0 - ub_w_donor)) : 1.0;
+                if (grp_s.size() >= 60) bnd.donor_choice.fit(pl_X, pl_off, grp_s, grp_m, grp_w, bg_pl_X, 60.0, sc_d, true);
+            }
+        } else if (mode == 1) {
+            bnd.acc_cal.fit(F_DIM, X_flat, y_f, sw_f, lam, pmean, 10.0f);
+            if (bnd.acc_cal.fitted && ub_find_a != nullptr) {
+                std::vector<std::array<float, AccChoiceModel::PL_DIM>> pl_X, bg_pl_X;
+                std::vector<double> pl_off;
+                std::vector<size_t> grp_s, grp_m, grp_w;
+                const float zero_iir[IIR_FEAT_DIM] = {};
+                for (size_t ci = 0; ci < NC && bg_pl_X.size() < 20000; ++ci) {
+                    const size_t L = contigs[ci].seq.size();
+                    if (L < 96) continue;
+                    const size_t mid = L / 2;
+                    for (int st = 0; st < 2 && bg_pl_X.size() < 20000; ++st) {
+                        const bool is_m = (st == 1);
+                        std::vector<uint8_t> rc_tmp;
+                        const std::vector<uint8_t>& seq = is_m ? (rc_tmp = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
+                        for (size_t i = 40; i + 40 < L && bg_pl_X.size() < 20000; i += neg_glob_step) {
+                            if (seq[i] == 0 && seq[i + 1] == 2) {
+                                const WAM& wu = (i < mid) ? wam_oof[1] : wam_oof[0];
+                                float wv = wu.score(seq.data(), L, i, 20, 21);
+                                float feat[BoundarySuite::ACC_RAW_DIM];
+                                bnd.acc_features(seq.data(), L, i, wv, zero_iir, feat);
+                                int n_up_ag = 0;
+                                for (size_t q = i - 30; q + 3 <= i; ++q) if (seq[q] == 0 && seq[q + 1] == 2) ++n_up_ag;
+                                bg_pl_X.push_back({feat[0], feat[1], feat[2], feat[3], feat[4], feat[5], std::log1p(float(n_up_ag))});
+                            }
+                        }
+                    }
+                }
+                for (size_t ci = 0; ci < NC; ++ci) {
+                    const size_t L = contigs[ci].seq.size();
+                    if (L < 96) continue;
+                    const size_t mid = L / 2;
+                    for (int st = 0; st < 2; ++st) {
+                        const bool is_m = (st == 1);
+                        const auto& ib_list = pos_sets[ci][st].intron_bounds;
+                        if (ib_list.empty()) continue;
+                        std::vector<uint8_t> rc_tmp;
+                        const std::vector<uint8_t>& seq = is_m ? (rc_tmp = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
+                        for (size_t idx = 0; idx < ib_list.size(); idx += pos_stride) {
+                            const auto& ib = ib_list[idx];
+                            if (ib.ap < 40 || ib.ap + 40 >= L) continue;
+                            const size_t glo = std::max<size_t>({40, size_t(ib.dp) + 12, (ib.ap > 42) ? (size_t(ib.ap) - 42) : 40});
+                            const size_t ghi = std::min<size_t>({L - 40, (ib.ex_hi > 8) ? (size_t(ib.ex_hi) - 8) : 0, size_t(ib.ap) + 42});
+                            if (ghi <= glo || ib.ap < glo || ib.ap > ghi) continue;
+                            std::vector<size_t> grp;
+                            size_t win_k = size_t(-1);
+                            for (size_t q = glo; q <= ghi; ++q) {
+                                if (q == size_t(ib.ap) || (seq[q] == 0 && seq[q + 1] == 2)) {
+                                    if (q == size_t(ib.ap)) win_k = grp.size();
+                                    grp.push_back(q);
+                                }
+                            }
+                            if (grp.size() < 2 || win_k == size_t(-1)) continue;
+                            grp_s.push_back(pl_X.size()); grp_m.push_back(grp.size()); grp_w.push_back(win_k);
+                            const WAM& wu = (ib.ap < mid) ? wam_oof[1] : wam_oof[0];
+                            for (size_t cp : grp) {
+                                float wv = wu.score(seq.data(), L, cp, 20, 21);
+                                float feat[BoundarySuite::ACC_RAW_DIM];
+                                bnd.acc_features(seq.data(), L, cp, wv, zero_iir, feat);
+                                int n_up_ag = 0;
+                                for (size_t q = (cp >= 30 ? cp - 30 : 0); q + 3 <= cp; ++q) {
+                                    if (seq[q] == 0 && seq[q + 1] == 2) ++n_up_ag;
+                                }
+                                pl_X.push_back({feat[0], feat[1], feat[2], feat[3], feat[4], feat[5], std::log1p(float(n_up_ag))});
+                                const double base_llr = double(bnd.acc_cal.score_llr(feat));
+                                float nv_a = 0.0f;
+                                if (ub_w_acc > 0.0 && ub_find_a != nullptr && (*ub_find_a)(ci, is_m, uint32_t(cp), nv_a)) {
+                                    pl_off.push_back(ub_temp_a * ((1.0 - ub_w_acc) * base_llr + ub_w_acc * double(nv_a)));
+                                } else {
+                                    pl_off.push_back(base_llr);
+                                }
+                            }
+                        }
+                    }
+                }
+                const double sc_a = (ub_w_acc > 0.0 && ub_find_a != nullptr) ? (ub_temp_a * (1.0 - ub_w_acc)) : 1.0;
+                if (grp_s.size() >= 60) bnd.acc_choice.fit(pl_X, pl_off, grp_s, grp_m, grp_w, bg_pl_X, 60.0, sc_a, true);
+            }
+        } else {
             bnd.start_cal.fit(F_DIM, X_flat, y_f, sw_f, lam, pmean, 9.5f);
             // Fit factored conditional Plackett-Luce StartChoiceModel over competing in-ORF starts C_g (+-600 bp)
             // using local-feature start_cal + class_prior as offset (macro-IIR omitted, cancels inside C_g).
@@ -941,8 +1148,9 @@ inline void fit_boundary_models_from_genes(
                         std::vector<uint8_t> rc_tmp;
                         const auto& seq = is_m ? (rc_tmp = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
                         for (size_t idx = 0; idx < plist.size(); idx += pos_stride) {
-                            size_t sp = plist[idx].first;
-                            if (sp < 40 || sp + 40 >= L) continue;
+                            size_t sp = plist[idx].sp;
+                            size_t ex1_end = std::min<size_t>(L, size_t(plist[idx].ex1_end));
+                            if (sp < 40 || sp + 40 >= L || ex1_end <= sp + 3) continue;
                             std::vector<std::pair<size_t, uint8_t>> grp;
                             for (size_t q = sp; q >= 43 && sp - q < 600; q -= 3) {
                                 size_t r = q - 3;
@@ -955,8 +1163,8 @@ inline void fit_boundary_models_from_genes(
                             }
                             std::reverse(grp.begin(), grp.end());
                             size_t win_k = grp.size();
-                            grp.push_back({sp, plist[idx].second});
-                            for (size_t r = sp + 3; r + 40 < L && r - sp <= 600; r += 3) {
+                            grp.push_back({sp, plist[idx].sub});
+                            for (size_t r = sp + 3; r + 15 <= ex1_end && r + 40 < L && r - sp <= 600; r += 3) {
                                 int c = codon_idx(seq.data(), r);
                                 if (c < 0) { if (codon_hits_gap(seq.data(), L, r)) break; continue; }
                                 if (is_stop_idx(c, gcode)) break;
@@ -989,19 +1197,156 @@ inline void fit_boundary_models_from_genes(
                                 for (int j = 0; j < StartChoiceModel::PL_DIM; ++j) lx[j] = feat[j];
                                 pl_X.push_back(lx);
                                 float cp_prior = (csub == 0) ? bnd.log_prior_atg : (csub == 1 ? bnd.log_prior_gtg : bnd.log_prior_ttg);
-                                // Offset uses start_cal on local features (macro-IIR cancels inside C_g) + codon prior
-                                pl_off.push_back(double(bnd.start_cal.score_llr(feat) + cp_prior));
+                                const double base_llr = double(bnd.start_cal.score_llr(feat));
+                                float nv_s = 0.0f;
+                                if (ub_w_start > 0.0 && ub_find_s != nullptr && (*ub_find_s)(ci, is_m, uint32_t(cp), nv_s)) {
+                                    pl_off.push_back(double(cp_prior) + ub_temp_s * ((1.0 - ub_w_start) * base_llr + ub_w_start * double(nv_s)));
+                                } else {
+                                    pl_off.push_back(double(cp_prior) + base_llr);
+                                }
                             }
                         }
                     }
                 }
-                bnd.start_choice.fit(pl_X, pl_off, grp_s, grp_m, grp_w, bg_pl_X, 40.0);
+                const double sc_scale = (ub_w_start > 0.0 && ub_find_s != nullptr) ? (ub_temp_s * (1.0 - ub_w_start)) : 1.0;
+                bnd.start_choice.fit(pl_X, pl_off, grp_s, grp_m, grp_w, bg_pl_X, 40.0, sc_scale);
             }
         }
     };
 
     if (enable_splicing) { build_and_fit(0); build_and_fit(1); }
     build_and_fit(2);
+    if (enable_splicing) {
+        size_t tot_ms = 0, tot_ibp = 0;
+        for (size_t ci = 0; ci < NC; ++ci) {
+            for (int st = 0; st < 2; ++st) {
+                tot_ms += pos_sets[ci][st].multi_stops.size();
+                for (const auto& [ilo, ihi] : pos_sets[ci][st].int_wins)
+                    if (ihi > ilo) tot_ibp += (ihi - ilo);
+            }
+        }
+        if (tot_ms >= 60 && tot_ibp >= 6000) {
+            WAM sw_oof[2];
+            sw_oof[0].init(42, 9); sw_oof[1].init(42, 9);
+            const size_t ms_stride = std::max<size_t>(1, tot_ms / MAX_POS_CAL);
+            const size_t ibg_step  = std::max<size_t>(1, tot_ibp / (MAX_NEG_CAL * 16 + 1));
+            for (size_t ci = 0; ci < NC; ++ci) {
+                const auto& fwd = contigs[ci].seq;
+                const size_t L = fwd.size();
+                if (L < 96) continue;
+                const size_t mid = L / 2, buf = std::min<size_t>(18000, L / 10);
+                for (int st = 0; st < 2; ++st) {
+                    const bool is_m = (st == 1);
+                    const auto& ps = pos_sets[ci][st];
+                    auto add_sw = [&](size_t p, bool is_pos) {
+                        if (p < 12 || p + 36 >= L) return;
+                        uint8_t w42[42];
+                        for (int k = 0; k < 42; ++k) {
+                            size_t q = p - 9 + size_t(k);
+                            w42[k] = is_m ? comp_base(fwd[L - 1 - q]) : fwd[q];
+                        }
+                        if (p + buf < mid) sw_oof[0].add(w42, 42, 9, 1.0, is_pos);
+                        else if (p > mid + buf) sw_oof[1].add(w42, 42, 9, 1.0, is_pos);
+                    };
+                    for (uint32_t mp : ps.multi_stops) add_sw(mp, true);
+                    for (const auto& [ilo, ihi] : ps.int_wins) {
+                        for (size_t i = std::max<size_t>(12, ilo); i + 36 < L && i + 3 <= ihi; i += ibg_step) {
+                            uint8_t b0 = is_m ? comp_base(fwd[L - 1 - i]) : fwd[i];
+                            uint8_t b1 = is_m ? comp_base(fwd[L - 2 - i]) : fwd[i + 1];
+                            uint8_t b2 = is_m ? comp_base(fwd[L - 3 - i]) : fwd[i + 2];
+                            if (is_stop_codon(b0, b1, b2, gcode)) add_sw(i, false);
+                        }
+                    }
+                }
+            }
+            sw_oof[0].finalize(); sw_oof[1].finalize();
+            std::vector<float> X_st, y_st, sw_st;
+            std::vector<uint8_t> fld_st;
+            for (size_t ci = 0; ci < NC; ++ci) {
+                const size_t L = contigs[ci].seq.size();
+                if (L < 96) continue;
+                const size_t mid = L / 2, buf = std::min<size_t>(18000, L / 10);
+                for (int st = 0; st < 2; ++st) {
+                    const bool is_m = (st == 1);
+                    const auto& ps = pos_sets[ci][st];
+                    if (ps.multi_stops.empty() && ps.int_wins.empty()) continue;
+                    std::vector<uint8_t> rc_tmp;
+                    const std::vector<uint8_t>& seq = is_m ? (rc_tmp = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
+                    std::vector<std::pair<uint32_t, uint8_t>> cand_s;
+                    for (size_t idx = 0; idx < ps.multi_stops.size(); idx += ms_stride) {
+                        uint32_t p = ps.multi_stops[idx];
+                        if (p >= 40 && p + 40 < L && (p + buf < mid || p > mid + buf)) cand_s.push_back({p, 1});
+                    }
+                    for (const auto& [ilo, ihi] : ps.int_wins) {
+                        for (size_t i = std::max<size_t>(40, ilo); i + 40 < L && i + 3 <= ihi; i += ibg_step) {
+                            if (i + buf >= mid && i <= mid + buf) continue;
+                            int c = codon_idx(seq.data(), i);
+                            if (c >= 0 && is_stop_idx(c, gcode)) cand_s.push_back({uint32_t(i), 0});
+                        }
+                    }
+                    if (cand_s.empty()) continue;
+                    std::sort(cand_s.begin(), cand_s.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+                    cand_s.erase(std::unique(cand_s.begin(), cand_s.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), cand_s.end());
+                    std::vector<uint32_t> pvec(cand_s.size());
+                    for (size_t k = 0; k < cand_s.size(); ++k) pvec[k] = cand_s[k].first;
+                    auto iir_s = compute_tiled_iir_at_events(seq, pvec, nullptr);
+                    for (size_t k = 0; k < cand_s.size(); ++k) {
+                        uint32_t p = cand_s[k].first;
+                        const WAM& wu = (p < mid) ? sw_oof[1] : sw_oof[0];
+                        float wv = wu.ready ? wu.score(seq.data(), L, p, 9, 10, 11) : 0.0f;
+                        float row[BoundarySuite::STO_RAW_DIM];
+                        bnd.stop_features(seq.data(), L, p, wv, &iir_s[k * IIR_FEAT_DIM], row);
+                        X_st.insert(X_st.end(), row, row + BoundarySuite::STO_RAW_DIM);
+                        y_st.push_back(float(cand_s[k].second));
+                        sw_st.push_back(1.0f);
+                        fld_st.push_back(uint8_t(p < mid ? 0 : 1));
+                    }
+                }
+            }
+            size_t np0 = 0, nn0 = 0, np1 = 0, nn1 = 0;
+            for (size_t i = 0; i < y_st.size(); ++i) {
+                if (fld_st[i] == 0) { if (y_st[i] > 0.5f) ++np0; else ++nn0; }
+                else                { if (y_st[i] > 0.5f) ++np1; else ++nn1; }
+            }
+            if (np0 >= 20 && nn0 >= 50 && np1 >= 20 && nn1 >= 50) {
+                std::vector<double> lam_s(BoundarySuite::STO_RAW_DIM + 1, 30.0);
+                std::vector<double> pm_s(BoundarySuite::STO_RAW_DIM + 1, 0.0);
+                lam_s[0] = 1e-4; lam_s[1] = 6.0; lam_s[2] = 6.0; lam_s[3] = 6.0;
+                for (int s = 0; s < IIR_SCALES; ++s) {
+                    double sl = (s < 3) ? 35.0 : (s < 5 ? 90.0 : 250.0);
+                    for (int c = 0; c < IIR_CH; ++c) lam_s[4 + s * IIR_CH + c] = sl;
+                }
+                LogisticCalibrator cal0, cal1;
+                std::vector<float> sw0(y_st.size(), 0.0f), sw1(y_st.size(), 0.0f);
+                for (size_t i = 0; i < y_st.size(); ++i) {
+                    if (fld_st[i] == 0) sw0[i] = 1.0f; else sw1[i] = 1.0f;
+                }
+                cal0.fit(BoundarySuite::STO_RAW_DIM, X_st, y_st, sw0, lam_s, pm_s, 6.0f);
+                cal1.fit(BoundarySuite::STO_RAW_DIM, X_st, y_st, sw1, lam_s, pm_s, 6.0f);
+                if (cal0.fitted && cal1.fitted) {
+                    const double p_bar = double(np0 + np1) / double(y_st.size());
+                    const double z_null = std::log(p_bar / (1.0 - p_bar));
+                    double ll_null = 0.0, ll_mod = 0.0;
+                    std::vector<float> pos_oof;
+                    for (size_t i = 0; i < y_st.size(); ++i) {
+                        const auto& cu = (fld_st[i] == 0) ? cal1 : cal0;
+                        float lv = cu.score_llr(&X_st[i * BoundarySuite::STO_RAW_DIM]);
+                        const double z = z_null + double(lv);
+                        const double yv = double(y_st[i]);
+                        ll_null -= (std::log1p(std::exp(z_null)) - yv * z_null);
+                        ll_mod  -= (std::log1p(std::exp(std::clamp(z, -30.0, 30.0))) - yv * z);
+                        if (y_st[i] > 0.5f) pos_oof.push_back(lv);
+                    }
+                    if (!pos_oof.empty() && (ll_mod - ll_null) > 0.5 * std::log(double(pos_oof.size()))) {
+                        bnd.stop_cal.fit(BoundarySuite::STO_RAW_DIM, X_st, y_st, sw_st, lam_s, pm_s, 6.0f);
+                        double pos_mean = 0.0;
+                        for (float v : pos_oof) pos_mean += double(v);
+                        bnd.stop_q15_shift = float(pos_mean / double(pos_oof.size()));
+                    }
+                }
+            }
+        }
+    }
 }
 
 // O(E log E) Sweep-Line / Interval-Indexed Antisense Shadow Resolver (eliminates O(E_+ * E_-) blowup on wheat!)
@@ -1126,9 +1471,14 @@ struct UniversalBundle {
     double site_temp_d = 1.0;
     double site_temp_a = 1.0;
     double site_temp_s = 1.0;
+    double b1_stop = 0.0;
+    double u0_stop = 0.0;
+    double em_rel = 1.0;
     double l_cds = 0.0;
     double s_int = 0.0;
+    double s_ig_bar = 0.0;
     double base_body_scale = 1.0;
+    std::string neural_model_path;
     double quant_scale = 8.0;
     bool floor_off = false;
     double lut_uint[256]{};
@@ -1234,8 +1584,14 @@ struct UniversalBundle {
         {
             std::FILE* pf = std::fopen((dir + "/params.txt").c_str(), "r");
             if (!pf) throw std::runtime_error("UniversalBundle: missing params.txt in " + dir);
-            char line[256];
+            char line[2048];
             while (std::fgets(line, sizeof(line), pf)) {
+                if (std::strncmp(line, "neural_model_path=", 18) == 0) {
+                    std::string mp_s(line + 18);
+                    while (!mp_s.empty() && (mp_s.back() == '\n' || mp_s.back() == '\r' || mp_s.back() == ' ')) mp_s.pop_back();
+                    ub.neural_model_path = std::move(mp_s);
+                    continue;
+                }
                 char key[64]; double val = 0.0;
                 if (std::sscanf(line, "%63[^=]=%lf", key, &val) == 2) {
                     std::string k(key);
@@ -1246,25 +1602,31 @@ struct UniversalBundle {
                     else if (k == "site_temp_d") ub.site_temp_d = std::clamp(val, 0.0, 1.0);
                     else if (k == "site_temp_a") ub.site_temp_a = std::clamp(val, 0.0, 1.0);
                     else if (k == "site_temp_s") ub.site_temp_s = std::clamp(val, 0.0, 1.0);
+                    else if (k == "b1_stop") ub.b1_stop = std::clamp(val, 0.0, 4.0);
+                    else if (k == "u0_stop") ub.u0_stop = std::clamp(val, -25.0, 25.0);
+                    else if (k == "em_rel") ub.em_rel = std::clamp(val, 0.0, 1.0);
                     else if (k == "l_cds") ub.l_cds = val;
                     else if (k == "base_body_scale") ub.base_body_scale = std::clamp(val, 0.0, 1.0);
                     else if (k == "quant_scale") ub.quant_scale = std::max(1.0, val);
                     else if (k == "floor_off") ub.floor_off = (val != 0.0);
                     else if (k == "s_int") ub.s_int = std::max(0.0, val);
+                    else if (k == "s_ig_bar") ub.s_ig_bar = std::max(0.0, val);
                 }
             }
             std::fclose(pf);
         }
-        if (ub.s_int > 0.0) {
+        if (ub.s_int > 0.0 || ub.s_ig_bar > 0.0) {
             for (int qi = -128; qi <= 127; ++qi) {
                 const uint8_t idx = static_cast<uint8_t>(static_cast<int8_t>(qi));
                 const double lv = double(qi) / ub.quant_scale;
-                ub.lut_uint[idx] = ub.s_int * lv;
+                const double z_ig = -lv;
+                const double neg_sp = -((z_ig > 25.0) ? z_ig : ((z_ig < -30.0) ? 0.0 : std::log1p(std::exp(z_ig))));
+                ub.lut_uint[idx] = ub.s_int * lv + ub.s_ig_bar * neg_sp;
                 const double sp = (lv > 25.0) ? lv : ((lv < -30.0) ? 0.0 : std::log1p(std::exp(lv)));
                 ub.lut_uex[idx] = ub.s_int * sp;
             }
         }
-        if (ub.w_donor > 0.0 || ub.w_acceptor > 0.0 || ub.w_start > 0.0) {
+        if (ub.w_donor > 0.0 || ub.w_acceptor > 0.0 || ub.w_start > 0.0 || ub.b1_stop > 0.0) {
             const std::string sp = dir + "/net_sites.bin";
             if (!ub.sites_file.open(sp)) {
                 throw std::runtime_error("UniversalBundle: failed to open " + sp);
@@ -1324,34 +1686,36 @@ struct UniversalBundle {
                 off += 3ULL * uint64_t(L);
             }
         }
-        if (ub.s_int > 0.0) {
+        if (ub.s_int > 0.0 || ub.s_ig_bar > 0.0) {
             const std::string ip = dir + "/net_ibody.bin";
             if (!ub.ibody_file.open(ip)) {
-                throw std::runtime_error("UniversalBundle: failed to open " + ip);
-            }
-            uint32_t nb = 0; uint64_t off = 0;
-            if (!ub.ibody_file.read_at(&nb, 4, off)) {
-                throw std::runtime_error("UniversalBundle: truncated header in " + ip);
-            }
-            off += 4;
-            for (uint32_t i = 0; i < nb; ++i) {
-                uint32_t kl = 0;
-                if (!ub.ibody_file.read_at(&kl, 4, off)) throw std::runtime_error("UniversalBundle: truncated key len in " + ip);
-                off += 4;
-                std::string k(kl, char(0));
-                if (!ub.ibody_file.read_at(k.data(), kl, off)) throw std::runtime_error("UniversalBundle: truncated key in " + ip);
-                off += kl;
-                uint32_t L = 0;
-                if (!ub.ibody_file.read_at(&L, 4, off)) throw std::runtime_error("UniversalBundle: truncated length in " + ip);
-                off += 4;
-                ub.ibody_idx.emplace(std::move(k), BodyIdx{off, L});
-                if (L > 0) {
-                    int8_t tail = 0;
-                    if (!ub.ibody_file.read_at(&tail, 1, off + uint64_t(L) - 1ULL)) {
-                        throw std::runtime_error("UniversalBundle: truncated ibody payload in " + ip);
-                    }
+                if (ub.s_int > 0.0) throw std::runtime_error("UniversalBundle: failed to open " + ip);
+                ub.s_ig_bar = 0.0;
+            } else {
+                uint32_t nb = 0; uint64_t off = 0;
+                if (!ub.ibody_file.read_at(&nb, 4, off)) {
+                    throw std::runtime_error("UniversalBundle: truncated header in " + ip);
                 }
-                off += uint64_t(L);
+                off += 4;
+                for (uint32_t i = 0; i < nb; ++i) {
+                    uint32_t kl = 0;
+                    if (!ub.ibody_file.read_at(&kl, 4, off)) throw std::runtime_error("UniversalBundle: truncated key len in " + ip);
+                    off += 4;
+                    std::string k(kl, char(0));
+                    if (!ub.ibody_file.read_at(k.data(), kl, off)) throw std::runtime_error("UniversalBundle: truncated key in " + ip);
+                    off += kl;
+                    uint32_t L = 0;
+                    if (!ub.ibody_file.read_at(&L, 4, off)) throw std::runtime_error("UniversalBundle: truncated length in " + ip);
+                    off += 4;
+                    ub.ibody_idx.emplace(std::move(k), BodyIdx{off, L});
+                    if (L > 0) {
+                        int8_t tail = 0;
+                        if (!ub.ibody_file.read_at(&tail, 1, off + uint64_t(L) - 1ULL)) {
+                            throw std::runtime_error("UniversalBundle: truncated ibody payload in " + ip);
+                        }
+                    }
+                    off += uint64_t(L);
+                }
             }
         }
         ub.active = true;
@@ -1417,13 +1781,15 @@ struct UniversalBundle {
 
     void apply_to_events(const std::string& id_prefix, char st_ch, size_t win_lo, size_t win_hi, size_t full_len,
                          std::vector<SparseEvent>& events, const std::vector<uint8_t>* seq_ptr = nullptr) const {
-        if (!active || full_len < 200 || (w_donor == 0.0 && w_acceptor == 0.0 && w_start == 0.0)) return;
+        if (!active || full_len < 200 || (w_donor == 0.0 && w_acceptor == 0.0 && w_start == 0.0 && b1_stop == 0.0)) return;
         const uint32_t u_lo = uint32_t(win_lo), u_hi = uint32_t(win_hi);
         const size_t W = (win_hi > win_lo) ? (win_hi - win_lo) : 0;
         const auto phi2 = build_acgt_phi2(seq_ptr, W);
         std::vector<Rec> sv_d = (w_donor > 0.0) ? load_site_window(id_prefix + "|D" + st_ch, u_lo, u_hi) : std::vector<Rec>{};
         std::vector<Rec> sv_a = (w_acceptor > 0.0) ? load_site_window(id_prefix + "|A" + st_ch, u_lo, u_hi) : std::vector<Rec>{};
-        std::vector<Rec> sv_s = (w_start  > 0.0) ? load_site_window(id_prefix + "|S" + st_ch, u_lo, u_hi) : std::vector<Rec>{};
+        std::vector<Rec> sv_s = (w_start > 0.0) ? load_site_window(id_prefix + "|S" + st_ch, u_lo, u_hi) : std::vector<Rec>{};
+        std::vector<Rec> sv_e = (b1_stop > 0.0 && site_idx.count(id_prefix + "|E" + st_ch) > 0)
+            ? load_site_window(id_prefix + "|E" + st_ch, u_lo, u_hi) : std::vector<Rec>{};
         auto find_sc = [&](const std::vector<Rec>& sv, uint32_t gp, float& out_sc) -> bool {
             if (sv.empty()) return false;
             auto it = std::lower_bound(sv.begin(), sv.end(), gp, [](const Rec& r, uint32_t p) { return r.p < p; });
@@ -1444,6 +1810,9 @@ struct UniversalBundle {
             } else if (ev.kind == EV_START && find_sc(sv_s, gp, nv)) {
                 const double w = w_start * ph;
                 ev.bnd_score = float(site_temp_s * ((1.0 - w) * double(ev.bnd_score) + w * double(nv)));
+            } else if (ev.kind == EV_STOP && b1_stop > 0.0 && find_sc(sv_e, gp, nv)) {
+                const double d_stop = std::clamp(b1_stop * (double(nv) - u0_stop), -4.5, 0.0);
+                ev.bnd_score = float(std::clamp(double(ev.bnd_score) + ph * d_stop, -4.5, 2.5));
             }
         }
     }
@@ -1523,9 +1892,10 @@ struct UniversalBundle {
     void apply_to_intron(const std::string& id_prefix, char st_ch, size_t win_lo, size_t Wlen, size_t full_len,
                          CodingModel::FramePrefixSums& pref, std::vector<SparseEvent>& events,
                          std::vector<double>& out_intron_pref,
-                         const std::vector<uint8_t>* seq_ptr = nullptr) const {
+                         const std::vector<uint8_t>* seq_ptr = nullptr,
+                         bool update_events = true) const {
         out_intron_pref.clear();
-        if (!active || full_len < 200 || s_int <= 0.0) return;
+        if (!active || full_len < 200 || (s_int <= 0.0 && s_ig_bar <= 0.0) || !ibody_file.is_open()) return;
         const std::string bkey = id_prefix + "|" + st_ch;
         if (!ibody_file.is_open()) throw std::runtime_error("UniversalBundle: net_ibody.bin not open for " + bkey);
         auto it = ibody_idx.find(bkey);
@@ -1567,7 +1937,7 @@ struct UniversalBundle {
                     pref.uex_pref[f][k + 1] = eacc;
                 }
             }
-            for (auto& ev : events) {
+            if (update_events) for (auto& ev : events) {
                 if (ev.kind == EV_STOP && size_t(ev.pos) + 2 < rlen &&
                     (!has_seq || ((*seq_ptr)[ev.pos] < 4 && (*seq_ptr)[ev.pos + 1] < 4 && (*seq_ptr)[ev.pos + 2] < 4))) {
                     const double ph = (!phi2.empty()) ? double(phi2[ev.pos]) : 1.0;
@@ -1584,7 +1954,11 @@ struct UniversalBundle {
 inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const EngineConfig& cfg) {
     auto t0 = std::chrono::steady_clock::now();
     AnnotateOutput out;
-    UniversalBundle ub = UniversalBundle::load(cfg.universal_apply_dir);
+    UniversalBundle ub;
+    ScansionNeuralModel net_model;
+    if (!cfg.neural_model_path.empty()) {
+        net_model = ScansionNeuralModel::load(cfg.neural_model_path);
+    }
     const std::string plan_dir = !cfg.universal_hook_dir.empty() ? cfg.universal_hook_dir : cfg.universal_plan_dir;
 
     // Exact Strand-Orientation & Contig-Order Canonicalization (v1.4.5):
@@ -1922,6 +2296,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             }
         }
     } // 384 MB AdaptiveRepeatCounter freed immediately!
+    release_os_heap();
 
     // O(1)-RAM Local GC Binning (only 1 B/bp gc_plus[i].gc_bin kept; ZERO gc_smooth, ZERO gc_minus!)
     std::vector<LocalGCField> gc_plus;
@@ -2307,14 +2682,15 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             return out_ex;
         };
 
-        constexpr size_t STREAM_TILE = 4000000;
+        constexpr size_t STREAM_TILE = 524288ULL; // 524 kb exact zero-seam streaming (<1.25 GiB Peak RSS, >10 Mb introns exact!)
         StreamOptions stream_opt;
 #ifdef _OPENMP
-        // Split the usual one-tile-per-thread memory budget across the strands that stream side by side
         size_t n_multi = 0;
-        for (const auto& tk : run_tasks) n_multi += (tk.streamed && tk.win_hi - tk.win_lo > STREAM_TILE);
+        for (const auto& tk : run_tasks) {
+            if (tk.streamed && tk.win_hi - tk.win_lo > STREAM_TILE) ++n_multi;
+        }
         n_multi = std::max<size_t>(1, n_multi);
-        stream_opt.resident = std::max(stream_opt.resident, (size_t(omp_get_max_threads()) + n_multi - 1) / n_multi);
+        stream_opt.resident = std::clamp<size_t>((size_t(omp_get_max_threads()) + n_multi - 1) / n_multi, 2, 4);
 #endif
 
         std::string task_err;
@@ -2376,14 +2752,19 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 }
                 const double bbs_u = (apply_univ && ub.active && ub.l_cds > 0.0 && !has_n_win) ? ub.base_body_scale : 1.0;
                 tb.pref = cm.build_prefix_sums(tb.seq, wgc, bg, wtan, pll_ptr, &wdm, gcode, bbs_u, repeat_weight, um_ptr);
-                tb.events = extract_sparse_events(tb.seq, bs, wev, im_use.enabled, bs.allow_alt_starts, use_iir, gcode);
+                const bool need_ev = !tb.has_cached_events;
+                if (need_ev) {
+                    tb.events = extract_sparse_events(tb.seq, bs, wev, im_use.enabled, bs.allow_alt_starts, use_iir, gcode);
+                }
                 if (apply_univ && ub.active) {
                     const std::string cid = "C" + std::to_string(tk.ci);
                     const char st_ch = tk.is_minus ? '-' : '+';
-                    ub.apply_to_events(cid, st_ch, wlo, whi, full_L, tb.events, &tb.seq);
+                    if (need_ev) {
+                        ub.apply_to_events(cid, st_ch, wlo, whi, full_L, tb.events, &tb.seq);
+                    }
                     ub.apply_to_body(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, &tb.seq, &wdm, pll_ptr, has_n_win, repeat_weight, um_ptr);
                     if (kn_ptr != nullptr) {
-                        ub.apply_to_intron(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, tb.events, tb.intron_pref, &tb.seq);
+                        ub.apply_to_intron(cid, st_ch, wlo, tb.seq.size(), full_L, tb.pref, tb.events, tb.intron_pref, &tb.seq, need_ev);
                     }
                 }
                 tb.gc_bin = std::move(wgc.gc_bin);
@@ -2405,6 +2786,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     },
                     nullptr, nullptr, opt
                 );
+                if (full_L >= 24000000ULL) release_os_heap();
             } else {
                 StreamTileBundle tb;
                 StrandEvidence wev;
@@ -2423,9 +2805,126 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                         tb.gc_bin.data(), &bg.neg_log_p0_ag
                     );
             }
+            const size_t off = tk.streamed ? 0 : tk.win_lo; // a streamed decode already reports strand coordinates
+            if (apply_univ && ub.active && net_model.loaded && net_model.has_pt) {
+                NeuralWorkspace pt_ws;
+                StreamTileBundle loc_tb;
+                size_t cache_lo = 1, cache_hi = 0;
+                const size_t lim_lo = tk.win_lo, lim_hi = tk.win_hi;
+                std::vector<std::pair<size_t, size_t>> orig_strand_spans(dres.genes.size(), {0u, 0u});
+                for (size_t gi_s = 0; gi_s < dres.genes.size(); ++gi_s) {
+                    if (!dres.genes[gi_s].exons.empty()) {
+                        orig_strand_spans[gi_s] = {
+                            off + size_t(dres.genes[gi_s].exons.front().first),
+                            off + size_t(dres.genes[gi_s].exons.back().second)
+                        };
+                    }
+                }
+                for (size_t gi_idx = 0; gi_idx < dres.genes.size(); ++gi_idx) {
+                    auto& g = dres.genes[gi_idx];
+                    if (g.exons.empty()) continue;
+                    float pto0[2] = {0.0f, 0.0f};
+                    net_model.score_transcript_from_fwd(contigs[tk.ci].seq, tk.is_minus, off, g.exons, g.init_phase, gcode.table_id, pt_ws, pto0);
+                    double best_pto0 = double(pto0[0]);
+                    const double base_comb = double(pto0[0]) + double(pto0[1]);
+
+                    // Exon-1 N-terminal start resolution only on complete, single-isoform, unguided loci (preserves .t2+ sync!)
+                    if (!bs.use_rbs && !g.partial_5p && !g.partial_3p && g.alt_isoforms.empty() && g.evidence_nats <= 0.0 &&
+                        g.exons[0].second > g.exons[0].first + 18u) {
+                        const uint32_t s0 = g.exons[0].first;
+                        const uint32_t e0 = g.exons[0].second;
+                        size_t tot_cds = 0;
+                        for (const auto& [xs, xe] : g.exons) tot_cds += (xe - xs);
+                        const size_t g_s0 = off + size_t(s0);
+                        const size_t g_e0 = off + size_t(e0);
+                        size_t min_g_s0 = std::max<size_t>(lim_lo, off);
+                        for (size_t oj = 0; oj < orig_strand_spans.size(); ++oj) {
+                            if (oj == gi_idx || orig_strand_spans[oj].second <= orig_strand_spans[oj].first) continue;
+                            if (orig_strand_spans[oj].first <= g_s0 && orig_strand_spans[oj].first < g_e0) {
+                                min_g_s0 = std::max(min_g_s0, std::min(g_s0, orig_strand_spans[oj].second));
+                            }
+                        }
+                        const size_t raw_need_lo = (g_s0 > lim_lo + 240u) ? (g_s0 - 240u) : lim_lo;
+                        const size_t need_lo = std::max(raw_need_lo, min_g_s0);
+                        const size_t need_hi = std::min<size_t>(lim_hi, std::min<size_t>(g_e0, g_s0 + 360u) + 48u);
+                        if (need_hi > need_lo + 30u) {
+                            if (cache_lo > cache_hi || need_lo < cache_lo + 1026u || need_hi + 1026u > cache_hi) {
+                                const size_t raw_lo = (need_lo > lim_lo + 2049u) ? (need_lo - 2049u) : lim_lo;
+                                cache_lo = (raw_lo / 3u) * 3u;
+                                cache_hi = std::min<size_t>(lim_hi, std::max<size_t>(need_hi + 2049u, cache_lo + 524288u));
+                                StrandEvidence loc_ev;
+                                build_window_bundle(cache_lo, cache_hi, loc_tb, loc_ev, false);
+                            }
+                            if (g_s0 >= cache_lo && g_s0 < cache_hi) {
+                                const uint32_t s0_r = uint32_t(g_s0 - cache_lo);
+                                const uint32_t e0_r = uint32_t(std::min<size_t>(cache_hi - cache_lo, g_e0 - cache_lo));
+                                const int fr = int(s0_r % 3u);
+                                const size_t k0 = size_t(s0_r - uint32_t(fr)) / 3u;
+                                float bnd_s0 = 0.0f;
+                                bool found_s0 = false;
+                                auto s0_it = std::lower_bound(loc_tb.events.begin(), loc_tb.events.end(), s0_r, [](const SparseEvent& a, uint32_t p) { return a.pos < p; });
+                                for (auto eit = s0_it; eit != loc_tb.events.end() && eit->pos == s0_r; ++eit) {
+                                    if (eit->kind == EV_START) { bnd_s0 = eit->bnd_score; found_s0 = true; break; }
+                                }
+                                if (found_s0 && k0 < loc_tb.pref.pref[fr].size() && k0 < loc_tb.pref.stops[fr].size()) {
+                                    struct CandS { uint32_t p_loc; double d_gen; };
+                                    std::vector<CandS> cands;
+                                    const uint32_t min_s0_r = (min_g_s0 > cache_lo)
+                                        ? uint32_t(std::min<size_t>(cache_hi - cache_lo, min_g_s0 - cache_lo))
+                                        : 0u;
+                                    const uint32_t scan_lo_r = std::max<uint32_t>(min_s0_r, (s0_r > 240u) ? (s0_r - 240u) : 0u);
+                                    const uint32_t scan_hi_r = std::min<uint32_t>(e0_r, std::min<uint32_t>(uint32_t(cache_hi - cache_lo), s0_r + 408u));
+                                    auto ev_it0 = std::lower_bound(loc_tb.events.begin(), loc_tb.events.end(), scan_lo_r, [](const SparseEvent& a, uint32_t p) { return a.pos < p; });
+                                    for (auto eit = ev_it0; eit != loc_tb.events.end() && eit->pos < scan_hi_r; ++eit) {
+                                        const auto& ev = *eit;
+                                        if (ev.kind != EV_START || ev.pos == s0_r || int(ev.pos % 3u) != fr || ev.pos >= e0_r) continue;
+                                        if (cache_lo + size_t(ev.pos) < min_g_s0) continue;
+                                        const uint32_t p_loc = uint32_t(cache_lo + size_t(ev.pos) - off);
+                                        if (p_loc + 18u > e0) continue;
+                                        const int64_t new_tot = int64_t(tot_cds) + int64_t(s0) - int64_t(p_loc);
+                                        if (new_tot < 75) continue;
+                                        const size_t kc = size_t(ev.pos - uint32_t(fr)) / 3u;
+                                        if (kc >= loc_tb.pref.pref[fr].size() || kc >= loc_tb.pref.stops[fr].size()) continue;
+                                        if (loc_tb.pref.stops[fr][std::max(kc, k0)] != loc_tb.pref.stops[fr][std::min(kc, k0)]) continue;
+                                        const double d_gen = double(ev.bnd_score - bnd_s0) + (loc_tb.pref.pref[fr][k0] - loc_tb.pref.pref[fr][kc]);
+                                        if (d_gen > -2.2) cands.push_back({p_loc, d_gen});
+                                    }
+                                    if (!cands.empty()) {
+                                        std::sort(cands.begin(), cands.end(), [](const CandS& a, const CandS& b) { return a.d_gen > b.d_gen; });
+                                        if (cands.size() > 4u) cands.resize(4u);
+                                        double best_gain = 0.30, best_dgen = 0.0;
+                                        uint32_t best_ploc = s0;
+                                        auto tmp_ex = g.exons;
+                                        for (const auto& cs : cands) {
+                                            tmp_ex[0].first = cs.p_loc;
+                                            float ptc[2] = {0.0f, 0.0f};
+                                            net_model.score_transcript_from_fwd(contigs[tk.ci].seq, tk.is_minus, off, tmp_ex, g.init_phase, gcode.table_id, pt_ws, ptc);
+                                            const double j_gain = cs.d_gen + 0.55 * ((double(ptc[0]) + double(ptc[1])) - base_comb);
+                                            if (j_gain > best_gain) {
+                                                best_gain = j_gain; best_ploc = cs.p_loc; best_dgen = cs.d_gen; best_pto0 = double(ptc[0]);
+                                            }
+                                        }
+                                        if (best_ploc != s0) {
+                                            g.exons[0].first = best_ploc;
+                                            g.score_nats += best_dgen;
+                                            orig_strand_spans[gi_idx].first = off + size_t(best_ploc);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    g.score_nats += 0.35 * std::clamp(best_pto0, -6.0, 3.0);
+                    for (auto& iso : g.alt_isoforms) {
+                        if (iso.exons.empty()) continue;
+                        float pt_iso[2] = {0.0f, 0.0f};
+                        net_model.score_transcript_from_fwd(contigs[tk.ci].seq, tk.is_minus, off, iso.exons, iso.init_phase, gcode.table_id, pt_ws, pt_iso);
+                        iso.score_nats += 0.35 * std::clamp(double(pt_iso[0]), -6.0, 3.0);
+                    }
+                }
+            }
             per_sc[ti] = dres.total_score_nats;
             const bool is_full = tk.streamed || (tk.win_lo == 0 && tk.win_hi == full_L);
-            const size_t off = tk.streamed ? 0 : tk.win_lo; // a streamed decode already reports strand coordinates
             for (auto& g : dres.genes) {
                 if (!is_full) {
                     size_t mid = tk.win_lo + (g.exons.front().first + g.exons.back().second) / 2;
@@ -2445,15 +2944,44 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 { if (task_err.empty()) task_err = ex.what(); }
             }
         };
+        size_t max_nonstream_w = 0;
+        bool has_giant_stream = false;
+        for (const auto& tk : run_tasks) {
+            if (tk.streamed) {
+                if (tk.win_hi - tk.win_lo >= 24000000ULL) has_giant_stream = true;
+            } else {
+                max_nonstream_w = std::max(max_nonstream_w, tk.win_hi - tk.win_lo);
+            }
+        }
 #ifdef _OPENMP
-        #pragma omp parallel
+        const int req_thr = std::max(1, (cfg.threads > 0) ? cfg.threads : omp_get_max_threads());
+        #pragma omp parallel num_threads(req_thr)
         #pragma omp single
 #endif
-        for (size_t ti = 0; ti < run_tasks.size(); ++ti) {
+        {
+            char big_slots[3] = {};
+            char giant_slot = 0;
+            (void)big_slots; (void)giant_slot;
+            for (size_t ti = 0; ti < run_tasks.size(); ++ti) {
+                const auto& tk_i = run_tasks[ti];
+                if (has_giant_stream && tk_i.streamed && (tk_i.win_hi - tk_i.win_lo >= 24000000ULL)) {
 #ifdef _OPENMP
-            #pragma omp task default(shared) firstprivate(ti)
+                    #pragma omp task default(shared) firstprivate(ti) depend(inout: giant_slot)
 #endif
-            run_task(ti);
+                    run_task(ti);
+                } else if (!tk_i.streamed && max_nonstream_w >= 1200000ULL) {
+#ifdef _OPENMP
+                    char* sl_p = &big_slots[ti % 3];
+                    #pragma omp task default(shared) firstprivate(ti) depend(inout: *sl_p)
+#endif
+                    run_task(ti);
+                } else {
+#ifdef _OPENMP
+                    #pragma omp task default(shared) firstprivate(ti)
+#endif
+                    run_task(ti);
+                }
+            }
         }
         if (!task_err.empty()) throw std::runtime_error(task_err);
         std::vector<PredictedGene> all_g;
@@ -2466,10 +2994,10 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     };
 
     // Data-sized overlap OV = clamp(max(400 kb, max_evid_intron + 50 kb), 400 kb, 1.2 Mb)
-    const size_t DATA_OV = std::clamp<size_t>(std::max<size_t>(400000, max_evid_intron + 50000), 400000, 1200000);
+    const size_t DATA_OV = std::clamp<size_t>(std::max<size_t>(393216, max_evid_intron + 50000), 393216, 1200000);
     auto build_all_tasks = [&]() {
         std::vector<DecodeTask> tasks;
-        constexpr size_t CHUNK = 4000000;
+        constexpr size_t CHUNK = 2097152;
         for (size_t ci = 0; ci < NC; ++ci) {
             const auto& fwd = contigs[ci].seq;
             const size_t L = fwd.size();
@@ -2719,8 +3247,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     std::vector<DecodeTask> em_tasks = all_tasks;
     bool stratified_em = false;
     size_t em_bp_tot = total_acgt;
-    constexpr size_t EM_STRAT_TRIGGER = 150000000; // 150 Mb (triggers on >150 Mb genomes: human/maize/wheat)
-    constexpr size_t EM_TARGET_BP = 64000000;     // 64 Mb total ACGT across evenly-spaced (+/-) task pairs (fragmentation-invariant!)
+    constexpr size_t EM_STRAT_TRIGGER = 24000000; // 24 Mb (fast, fragmentation-invariant 16-Mb stratified EM!)
+    constexpr size_t EM_TARGET_BP = 16000000;     // 16 Mb total ACGT across evenly-spaced (+/-) task pairs
     if (total_acgt > EM_STRAT_TRIGGER) {
         size_t n_pairs = all_tasks.size() / 2;
         std::vector<size_t> pair_acgt(n_pairs, 0);
@@ -3112,13 +3640,20 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         }
     }
 
-    // If EM ran on a stratified subsample (>150 Mb), run ONE final full-genome streaming decode pass now!
     repeat_weight = repeat_null_weight(cur_genes, em_tasks);
-    if (ub.active || stratified_em || (splicing_on && !ran_final_mea && bnd.donor_cal.fitted && bnd.acc_cal.fitted)) {
-        auto [full_genes, _fsc] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
-        cur_genes = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes)));
+    const bool univ_pending = (!cfg.universal_hook_dir.empty() || !cfg.universal_apply_dir.empty());
+    if (!univ_pending) {
+        if (stratified_em || (splicing_on && !ran_final_mea && bnd.donor_cal.fitted && bnd.acc_cal.fitted)) {
+            auto [full_genes, _fsc] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, false);
+            cur_genes = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes)));
+            (void)_fsc;
+        }
+    } else if (splicing_on && !ran_final_mea && bnd.donor_cal.fitted && bnd.acc_cal.fitted) {
+        auto [em_mea_g, _fsc] = decode_tasks(em_tasks, cod_model, bnd, im, operon_ov, true, true, false);
+        cur_genes = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(em_mea_g)));
         (void)_fsc;
     }
+    release_os_heap();
 
     diag.rbs_enabled = bnd.use_rbs;
     diag.alt_starts_enabled = bnd.allow_alt_starts;
@@ -3126,7 +3661,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
 
     // 5. Stage 3: Continuous Spatial Barber-Candès Target-Decoy FDR (K <= 2, fresh density per pass)
     constexpr size_t MAX_DECOY_BP = 10000000;
-    constexpr size_t DCHUNK = 2000000;
+    constexpr size_t DCHUNK = 524288;
     constexpr size_t DENS_HALF_W = 500000;
     struct DecSlice { size_t ci, off, len, acgt; uint32_t rep; double ht_w; };
     struct DecHit { double sc; double w; size_t ci; uint32_t mid; };
@@ -3247,7 +3782,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         }
         std::string dec_err;
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1)
+        const int dec_thr = std::min(4, std::max(1, (cfg.threads > 0) ? cfg.threads : omp_get_max_threads()));
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(dec_thr)
 #endif
         for (size_t ti = 0; ti < dslices.size() * 2; ++ti) {
             try {
@@ -3286,7 +3822,86 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     ? decode_strand_fb_mea("decoy", is_m ? '-' : '+', dseq, dpref, im, empty_ev, devents, cfg.allow_partial, cfg.allow_partial, gcode, dgc.gc_bin.data(), &bg.neg_log_p0_ag, kn_dec_ptr, nullptr, nullptr, (ub_d.active && ub_d.floor_off), dint_pref.empty() ? nullptr : dint_pref.data())
                     : decode_strand_exact("decoy", is_m ? '-' : '+', dseq, dpref, bnd, im, empty_ev, devents, operon_ov, cfg.allow_partial, cfg.allow_partial, gcode, dgc.gc_bin.data(), &bg.neg_log_p0_ag);
                 const uint32_t dmid = uint32_t(ds.off + ds.len / 2);
-                for (const auto& g : dres.genes) per_dec[ti].push_back({g.score_nats, ds.ht_w, ds.ci, dmid});
+                NeuralWorkspace d_pt_ws;
+                const size_t Wd = dseq.size();
+                std::vector<std::pair<uint32_t, uint32_t>> dec_strand_spans(dres.genes.size(), {0u, 0u});
+                for (size_t dgi = 0; dgi < dres.genes.size(); ++dgi) {
+                    const auto& dg = dres.genes[dgi];
+                    if (dg.exons.empty()) continue;
+                    if (!is_m) {
+                        dec_strand_spans[dgi] = {dg.exons.front().first, dg.exons.back().second};
+                    } else {
+                        dec_strand_spans[dgi] = {uint32_t(Wd) - dg.exons.back().second, uint32_t(Wd) - dg.exons.front().first};
+                    }
+                }
+                for (size_t dg_idx = 0; dg_idx < dres.genes.size(); ++dg_idx) {
+                    auto& g = dres.genes[dg_idx];
+                    if (ub_d.active && net_model.loaded && net_model.has_pt && !g.exons.empty()) {
+                        std::vector<std::pair<uint32_t, uint32_t>> st_ex;
+                        st_ex.reserve(g.exons.size());
+                        if (!is_m) {
+                            for (const auto& [s, e] : g.exons) st_ex.emplace_back(s, e);
+                        } else {
+                            for (auto it = g.exons.rbegin(); it != g.exons.rend(); ++it) st_ex.emplace_back(uint32_t(Wd) - it->second, uint32_t(Wd) - it->first);
+                        }
+                        float pto0[2] = {0.0f, 0.0f};
+                        net_model.score_transcript_from_fwd(dseq, false, 0, st_ex, g.init_phase, gcode.table_id, d_pt_ws, pto0);
+                        double best_pto0 = double(pto0[0]);
+                        const double base_comb = double(pto0[0]) + double(pto0[1]);
+                        if (!bnd.use_rbs && !g.partial_5p && !g.partial_3p && st_ex[0].second > st_ex[0].first + 18u) {
+                            const uint32_t s0 = st_ex[0].first, e0 = st_ex[0].second;
+                            uint32_t min_d_s0 = 0u;
+                            for (size_t oj = 0; oj < dec_strand_spans.size(); ++oj) {
+                                if (oj == dg_idx || dec_strand_spans[oj].second <= dec_strand_spans[oj].first) continue;
+                                if (dec_strand_spans[oj].first <= s0 && dec_strand_spans[oj].first < e0) {
+                                    min_d_s0 = std::max(min_d_s0, std::min(s0, dec_strand_spans[oj].second));
+                                }
+                            }
+                            size_t tot_cds = 0;
+                            for (const auto& [xs, xe] : st_ex) tot_cds += (xe - xs);
+                            const int fr = int(s0 % 3u);
+                            const size_t k0 = size_t(s0 - uint32_t(fr)) / 3u;
+                            float bnd_s0 = 0.0f; bool found_s0 = false;
+                            for (const auto& ev : devents) {
+                                if (ev.kind == EV_START && ev.pos == s0) { bnd_s0 = ev.bnd_score; found_s0 = true; break; }
+                            }
+                            if (found_s0 && k0 < dpref.pref[fr].size() && k0 < dpref.stops[fr].size()) {
+                                struct CandD { uint32_t p; double d_gen; };
+                                std::vector<CandD> cands;
+                                for (const auto& ev : devents) {
+                                    if (ev.kind != EV_START || ev.pos == s0 || int(ev.pos % 3u) != fr) continue;
+                                    if (ev.pos < min_d_s0 || ev.pos + 18u > e0 || (ev.pos + 240u < s0) || (ev.pos > s0 + 408u)) continue;
+                                    const int64_t new_tot = int64_t(tot_cds) + int64_t(s0) - int64_t(ev.pos);
+                                    if (new_tot < 75) continue;
+                                    const size_t kc = size_t(ev.pos - uint32_t(fr)) / 3u;
+                                    if (kc >= dpref.pref[fr].size() || kc >= dpref.stops[fr].size()) continue;
+                                    if (dpref.stops[fr][std::max(kc, k0)] != dpref.stops[fr][std::min(kc, k0)]) continue;
+                                    const double d_gen = double(ev.bnd_score - bnd_s0) + (dpref.pref[fr][k0] - dpref.pref[fr][kc]);
+                                    if (d_gen > -2.2) cands.push_back({ev.pos, d_gen});
+                                }
+                                if (!cands.empty()) {
+                                    std::sort(cands.begin(), cands.end(), [](const CandD& a, const CandD& b) { return a.d_gen > b.d_gen; });
+                                    if (cands.size() > 4u) cands.resize(4u);
+                                    double best_gain = 0.30, best_dgen = 0.0; uint32_t best_p = s0;
+                                    auto tmp_ex = st_ex;
+                                    for (const auto& cs : cands) {
+                                        tmp_ex[0].first = cs.p;
+                                        float ptc[2] = {0.0f, 0.0f};
+                                        net_model.score_transcript_from_fwd(dseq, false, 0, tmp_ex, g.init_phase, gcode.table_id, d_pt_ws, ptc);
+                                        const double j_gain = cs.d_gen + 0.55 * ((double(ptc[0]) + double(ptc[1])) - base_comb);
+                                        if (j_gain > best_gain) { best_gain = j_gain; best_p = cs.p; best_dgen = cs.d_gen; best_pto0 = double(ptc[0]); }
+                                    }
+                                    if (best_p != s0) {
+                                        g.score_nats += best_dgen;
+                                        dec_strand_spans[dg_idx].first = best_p;
+                                    }
+                                }
+                            }
+                        }
+                        g.score_nats += 0.35 * std::clamp(best_pto0, -6.0, 3.0);
+                    }
+                    per_dec[ti].push_back({g.score_nats, ds.ht_w, ds.ci, dmid});
+                }
             } catch (const std::exception& ex) {
 #ifdef _OPENMP
                 #pragma omp critical
@@ -3302,7 +3917,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     // Stage-3 null of one raw gene set: spatial Barber-Candès target-decoy weights in gene-density space, with density
     // mids built fresh from that set. One law scores primary genes, alternative isoforms and intron-nested genes.
     constexpr int NB = 32;
-    constexpr double SIG_U = 1.0;
+    constexpr double SIG_U = 0.60;
     struct SpatialNull {
         std::vector<std::vector<uint32_t>> mids;
         double u_min = 1e9, span = 1e-6;
@@ -3347,14 +3962,15 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             sn.u_min = std::min(sn.u_min, du_raw[i]); u_max = std::max(u_max, du_raw[i]);
         }
         sn.span = std::max(1e-6, u_max - sn.u_min);
+        std::vector<double> ds_u(dslices.size());
+        for (size_t di = 0; di < dslices.size(); ++di) {
+            ds_u[di] = calc_u_from(sn.mids, dslices[di].ci, uint32_t(dslices[di].off + dslices[di].len / 2), false);
+        }
         for (int b = 0; b < NB; ++b) {
             double num = 0.0, den = 0.0;
-            for (const auto& ds : dslices) {
-                const auto& mv = sn.mids[ds.ci];
-                double nc_ds = double(std::lower_bound(mv.begin(), mv.end(), uint32_t(ds.off + ds.len))
-                                    - std::lower_bound(mv.begin(), mv.end(), uint32_t(ds.off)));
-                double u_ds = std::log((nc_ds + 0.5) / (double(ds.len) + DENS_HALF_W));
-                double du = (u_ds - sn.center(b)) / SIG_U;
+            for (size_t di = 0; di < dslices.size(); ++di) {
+                const auto& ds = dslices[di];
+                double du = (ds_u[di] - sn.center(b)) / SIG_U;
                 double k = std::exp(-0.5 * du * du) * double(ds.acgt);
                 num += k * ds.ht_w; den += k;
             }
@@ -3370,11 +3986,15 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         for (size_t i : d_ord) { sn.d_sc.push_back(decs_in[i].sc); sn.d_u.push_back(du_raw[i]); sn.d_w.push_back(decs_in[i].w); }
         return sn;
     };
-    // Estimated false-discovery proportion among everything scoring at least `sc`, seen from bin b
+    // Estimated false-discovery proportion among everything scoring at least `sc`, seen from bin b:
+    // Preserves the exact Foygel-Barber-Candès Horvitz-Thompson martingale pseudocount `w_pseudo[b]` unshrunk
+    // whenever empirical decoy hits exist, falling back to the genome-wide Kraft bound only when 0 decoys occur.
     auto fdp_at = [&](const SpatialNull& sn, int b, double sc, double r_acc) -> double {
         if (sc < 2.5 || r_acc <= 1e-9) return 1.0;
-        const double kraft_tail = 2.0 * double(total_acgt) * std::exp(-sc);
-        const double eff_pseudo = std::min(sn.w_pseudo[b], kraft_tail);
+        const bool uncal_neural = (ub.active && ub.em_rel < 0.05);
+        const double eff_pseudo = (sn.d_sc.empty() || !uncal_neural)
+            ? std::min(sn.w_pseudo[b], 2.0 * double(total_acgt) * std::exp(-sc))
+            : sn.w_pseudo[b];
         const size_t nd = size_t(std::upper_bound(sn.d_sc.begin(), sn.d_sc.end(), sc, std::greater<double>()) - sn.d_sc.begin());
         return std::min(1.0, (eff_pseudo + sn.d_cum[b][nd]) / r_acc);
     };
@@ -3549,12 +4169,281 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
 
     double tau_decoy = 1e9;
     std::vector<PredictedGene> plan_genes;
-    std::vector<DecHit> decoy_hits = score_decoys(ub);
-    if (!plan_dir.empty()) {
-        double tau_plan = 1e9;
-        filter_spatial_fdr(cur_genes, decoy_hits, plan_genes, tau_plan, 0.05);
+    std::vector<DecHit> decoy_hits;
+    auto run_universal_stage3 = [&](const std::string& u_dir) {
+        std::vector<PredictedGene>().swap(cur_genes);
+        std::vector<PredictedGene>().swap(out.genes);
+        release_os_heap();
+        ub = UniversalBundle::load(u_dir);
+        if (!net_model.loaded && !ub.neural_model_path.empty()) {
+            net_model = ScansionNeuralModel::load(ub.neural_model_path);
+        }
+        if (ub.em_rel < 0.05 && !any_rna && !any_prot) has_global_coding = false;
+
+        // Single-Pass Stratified Stage-3 Neural-Posterior EM Parameter Adaptation on `em_tasks` (24 Mb subset, fast & exact!):
+        if (ub.active && has_global_coding && ub.em_rel >= 0.25) {
+            for (int u_it = 0; u_it < 1; ++u_it) {
+                auto [em_genes_3a, _fsc_3a] = decode_tasks(em_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
+                (void)_fsc_3a;
+                auto cur_3a = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(em_genes_3a)));
+                if (cur_3a.size() < 40) break;
+                std::vector<PredictedGene> cand_3a;
+                double tau_3a = 1e9;
+                {
+                    auto dec_3a = score_decoys(ub);
+                    filter_spatial_fdr(cur_3a, dec_3a, cand_3a, tau_3a, (u_it == 0) ? 0.02 : 0.04);
+                }
+                std::vector<PredictedGene>().swap(cur_3a);
+                std::vector<PredictedGene> train_3a;
+                train_3a.reserve(cand_3a.size());
+                std::vector<std::pair<int, double>> int_lens_3a = evid_intron_lens;
+                std::vector<int> int_ex_3a;
+                size_t n_int_3a = 0;
+                for (const auto& g : cand_3a) {
+                    auto nit = name_to_idx.find(g.chrom);
+                    if (nit != name_to_idx.end() && g.exons.size() == 1 && g.evidence_nats <= 0.0 && repeat_weight >= 0.5) {
+                        const float rf = AdaptiveRepeatCounter::repeat_fraction_mask(drep_plus[nit->second], g.exons[0].first, g.exons[0].second);
+                        if (rf > 0.30f) continue;
+                    }
+                    train_3a.push_back(g);
+                    for (size_t e = 0; e + 1 < g.exons.size(); ++e) {
+                        const int il = int(g.exons[e + 1].first) - int(g.exons[e].second);
+                        if (il >= 20 && (nit == name_to_idx.end() || gene_intron_wams_clean(contigs[nit->second].seq, g.strand == '-', g.exons[e].second, g.exons[e + 1].first))) {
+                            int_lens_3a.push_back({il, 1.0});
+                            ++n_int_3a;
+                        }
+                        if (e > 0) {
+                            const int el = int(g.exons[e].second) - int(g.exons[e].first);
+                            if (el >= 12) int_ex_3a.push_back(el);
+                        }
+                    }
+                }
+                std::vector<PredictedGene>().swap(cand_3a);
+                if (train_3a.size() < 40) break;
+                repeat_weight = repeat_null_weight(train_3a, em_tasks);
+                {
+                    std::vector<std::vector<uint64_t>> cmask_3a(NC);
+                    if (!stratified_em) {
+                        for (size_t ci = 0; ci < NC; ++ci) cmask_3a[ci].assign((contigs[ci].seq.size() + 63) >> 6, 0ULL);
+                    } else {
+                        for (size_t ci = 0; ci < NC; ++ci) cmask_3a[ci].assign((contigs[ci].seq.size() + 63) >> 6, ~0ULL);
+                        for (const auto& tk : em_tasks) {
+                            if (tk.is_minus) continue;
+                            auto& mb = cmask_3a[tk.ci];
+                            const size_t Lc = contigs[tk.ci].seq.size();
+                            const size_t hi = std::min(tk.keep_hi, Lc);
+                            for (size_t p = tk.keep_lo; p < hi; ++p) mb[p >> 6] &= ~(1ULL << (p & 63));
+                        }
+                    }
+                    for (const auto& g : train_3a) {
+                        auto nit = name_to_idx.find(g.chrom);
+                        if (nit == name_to_idx.end()) continue;
+                        auto& mb = cmask_3a[nit->second];
+                        const size_t Lc = contigs[nit->second].seq.size();
+                        for (const auto& [s, e] : g.exons) {
+                            const uint32_t hi = std::min<uint32_t>(e, uint32_t(Lc));
+                            for (uint32_t p = s; p < hi; ++p) mb[p >> 6] |= (1ULL << (p & 63));
+                        }
+                    }
+                    bg.fit_noncoding(seq_ptrs, gc_plus, cmask_3a, n_gc_bins, gcode, 0.0);
+                }
+                {
+                    CodingModel next_cod;
+                    next_cod.reset(n_gc_bins);
+                    std::vector<std::array<double, 64>> ghists;
+                    ghists.reserve(train_3a.size());
+                    for (const auto& g : train_3a) {
+                        auto nit = name_to_idx.find(g.chrom);
+                        if (nit == name_to_idx.end()) continue;
+                        const size_t ci = nit->second, Lc = contigs[ci].seq.size();
+                        const bool is_m = (g.strand == '-');
+                        std::vector<std::pair<uint32_t, uint32_t>> sex;
+                        if (!is_m) sex = g.exons;
+                        else for (auto rit = g.exons.rbegin(); rit != g.exons.rend(); ++rit) sex.push_back({uint32_t(Lc - rit->second), uint32_t(Lc - rit->first)});
+                        size_t cum = 0;
+                        std::array<double, 64> gh{};
+                        for (const auto& [s, e] : sex) {
+                            const int rem = (3 - int(cum % 3)) % 3;
+                            if (e > s + uint32_t(rem) + 3u) {
+                                auto sl = slice_strand_seq(contigs[ci].seq, is_m, s + uint32_t(rem), e);
+                                auto gb = slice_strand_gc_bin(gc_plus[ci], is_m, s + uint32_t(rem), e);
+                                next_cod.add_coding_segment(sl.data(), gb.data(), 0, sl.size(), 1.0, gcode);
+                                for (size_t q = 0; q + 3 <= sl.size(); q += 3) {
+                                    const int c = codon_idx(sl.data(), q);
+                                    if (c >= 0 && !is_stop_idx(c, gcode)) gh[size_t(c)] += 1.0;
+                                }
+                            }
+                            cum += (e - s);
+                        }
+                        ghists.push_back(gh);
+                    }
+                    auto r_alt = next_cod.fit_atypical_component(ghists, gcode);
+                    if (!r_alt.empty() && r_alt.size() == train_3a.size()) {
+                        std::vector<double> alt_dc(64 * 64, 0.0);
+                        for (size_t gi = 0; gi < train_3a.size(); ++gi) {
+                            const double rw = r_alt[gi];
+                            if (rw <= 0.01) continue;
+                            const auto& g = train_3a[gi];
+                            auto nit = name_to_idx.find(g.chrom);
+                            if (nit == name_to_idx.end()) continue;
+                            const size_t ci = nit->second, Lc = contigs[ci].seq.size();
+                            const bool is_m = (g.strand == '-');
+                            std::vector<std::pair<uint32_t, uint32_t>> sex;
+                            if (!is_m) sex = g.exons;
+                            else for (auto rit = g.exons.rbegin(); rit != g.exons.rend(); ++rit) sex.push_back({uint32_t(Lc - rit->second), uint32_t(Lc - rit->first)});
+                            size_t cum = 0; int prev_c = -1;
+                            for (const auto& [s, e] : sex) {
+                                const int rem = (3 - int(cum % 3)) % 3;
+                                if (e > s + uint32_t(rem) + 3u) {
+                                    auto sl = slice_strand_seq(contigs[ci].seq, is_m, s + uint32_t(rem), e);
+                                    for (size_t q = 0; q + 3 <= sl.size(); q += 3) {
+                                        const int c = codon_idx(sl.data(), q);
+                                        if (c < 0 || is_stop_idx(c, gcode)) { prev_c = -1; continue; }
+                                        if (prev_c >= 0) alt_dc[size_t(prev_c * 64 + c)] += rw;
+                                        prev_c = c;
+                                    }
+                                }
+                                cum += (e - s);
+                            }
+                        }
+                        next_cod.finalize_alt_dicodon(alt_dc, gcode);
+                    }
+                    next_cod.finalize(bg, gcode);
+                    if (next_cod.trained) cod_model = std::move(next_cod);
+                }
+                auto make_lru_finder = [&](char cat_ch, size_t& l_ci, bool& l_m, std::vector<UniversalBundle::Rec>& l_vec) {
+                    return [&, cat_ch](size_t ci, bool is_m, uint32_t pos, float& out_nv) -> bool {
+                        if (ci != l_ci || is_m != l_m) {
+                            l_ci = ci; l_m = is_m;
+                            const uint32_t Lc = uint32_t(contigs[ci].seq.size());
+                            const std::string tk = "C" + std::to_string(ci) + "|" + cat_ch + (is_m ? '-' : '+');
+                            l_vec = (Lc >= 200u && ub.site_idx.count(tk) > 0) ? ub.load_site_window(tk, 0u, Lc) : std::vector<UniversalBundle::Rec>{};
+                        }
+                        auto it = std::lower_bound(l_vec.begin(), l_vec.end(), pos, [](const UniversalBundle::Rec& r, uint32_t p) { return r.p < p; });
+                        if (it != l_vec.end() && it->p == pos) { out_nv = it->s; return true; }
+                        return false;
+                    };
+                };
+                size_t lci_s = size_t(-1), lci_d = size_t(-1), lci_a = size_t(-1);
+                bool lm_s = false, lm_d = false, lm_a = false;
+                std::vector<UniversalBundle::Rec> lsv_s, lsv_d, lsv_a;
+                std::function<bool(size_t, bool, uint32_t, float&)> fn_s = make_lru_finder('S', lci_s, lm_s, lsv_s);
+                std::function<bool(size_t, bool, uint32_t, float&)> fn_d = make_lru_finder('D', lci_d, lm_d, lsv_d);
+                std::function<bool(size_t, bool, uint32_t, float&)> fn_a = make_lru_finder('A', lci_a, lm_a, lsv_a);
+                const auto* ps_ptr = (ub.w_start > 0.0 && ub.w_start < 0.98) ? &fn_s : nullptr;
+                const auto* pd_ptr = (splicing_on && ub.w_donor > 0.0 && ub.w_donor < 0.98) ? &fn_d : nullptr;
+                const auto* pa_ptr = (splicing_on && ub.w_acceptor > 0.0 && ub.w_acceptor < 0.98) ? &fn_a : nullptr;
+                fit_boundary_models_from_genes(
+                    contigs, train_3a, bnd, splicing_on, true, gcode,
+                    ub.w_start, ub.site_temp_s, ps_ptr,
+                    ub.w_donor, ub.site_temp_d, pd_ptr,
+                    ub.w_acceptor, ub.site_temp_a, pa_ptr
+                );
+                std::vector<UniversalBundle::Rec>().swap(lsv_s);
+                std::vector<UniversalBundle::Rec>().swap(lsv_d);
+                std::vector<UniversalBundle::Rec>().swap(lsv_a);
+                double train_3a_bp = 0.0;
+                for (const auto& g : train_3a) for (const auto& [s, e] : g.exons) train_3a_bp += double(e - s);
+                const double eff_nc_3a = stratified_em
+                    ? std::max(0.08 * double(em_bp_tot), double(em_bp_tot) - train_3a_bp)
+                    : std::max(0.08 * double(total_acgt), double(total_acgt) - train_3a_bp);
+                const double emp_gr_3a = std::clamp(double(train_3a.size()) / std::max(1.0, 2.0 * eff_nc_3a), 1e-6, 0.02);
+                im.log_gene_init = std::clamp(std::log(emp_gr_3a) + 4.1589, -9.0, -1.2);
+                if (!splicing_on && train_3a.size() >= 50) {
+                    std::unordered_map<std::string, std::array<std::vector<std::pair<uint32_t, uint32_t>>, 2>> by_cs;
+                    for (const auto& g : train_3a) {
+                        if (g.exons.empty()) continue;
+                        auto nit = name_to_idx.find(g.chrom);
+                        if (nit == name_to_idx.end()) continue;
+                        const size_t Lc = contigs[nit->second].seq.size();
+                        if (g.strand == '+') by_cs[g.chrom][0].push_back({g.exons.front().first, g.exons.back().second});
+                        else by_cs[g.chrom][1].push_back({uint32_t(Lc - g.exons.back().second), uint32_t(Lc - g.exons.front().first)});
+                    }
+                    std::array<double, IntronModel::OP_MAX - IntronModel::OP_MIN + 1> cnt{};
+                    double bg_cnt = 0.0;
+                    for (auto& [ch_n, arr] : by_cs) {
+                        (void)ch_n;
+                        for (int st = 0; st < 2; ++st) {
+                            auto& v = arr[size_t(st)];
+                            if (v.size() < 2) continue;
+                            std::sort(v.begin(), v.end());
+                            for (size_t i = 0; i + 1 < v.size(); ++i) {
+                                const int delta = int(v[i + 1].first) - int(v[i].second);
+                                if (delta >= IntronModel::OP_MIN && delta <= IntronModel::OP_MAX) cnt[size_t(delta - IntronModel::OP_MIN)] += 1.0;
+                                else if (delta > 30 && delta <= 120) bg_cnt += 1.0;
+                            }
+                        }
+                    }
+                    const double mu_bg = std::max(0.5, bg_cnt / 90.0);
+                    for (int d = IntronModel::OP_MIN; d <= IntronModel::OP_MAX; ++d) {
+                        const double pm = (d < 0) ? std::exp(im.log_overlap_prior) : 1.0;
+                        im.operon_log_prior[size_t(d - IntronModel::OP_MIN)] = std::clamp(std::log((cnt[size_t(d - IntronModel::OP_MIN)] + 2.0 * pm * mu_bg) / (3.0 * mu_bg)), -4.0, 3.5);
+                    }
+                    im.operon_prior_fitted = true;
+                }
+                if (splicing_on && !any_rna && !any_prot && train_3a.size() >= 200 && n_int_3a * 200 < train_3a.size()) {
+                    splicing_on = false;
+                    im.enabled = false;
+                    diag.splicing_enabled = false;
+                    diag.intron_median_bp = 0.0;
+                }
+                if (splicing_on && n_int_3a >= 20 && n_int_3a * 25 >= train_3a.size() && int_ex_3a.size() >= 20) im.fit_exon_lengths(int_ex_3a);
+                if (splicing_on && n_int_3a >= 20 && n_int_3a * 25 >= train_3a.size() && int_lens_3a.size() >= 10) {
+                    im.fit_from_lengths(int_lens_3a);
+                    size_t n_cds_gt = 0;
+                    for (const auto& g : train_3a) {
+                        auto nit = name_to_idx.find(g.chrom);
+                        if (nit == name_to_idx.end()) continue;
+                        const auto& fwd = contigs[nit->second].seq;
+                        const size_t Lc = fwd.size();
+                        const bool is_m = (g.strand == '-');
+                        for (const auto& [s, e] : g.exons) {
+                            if (e <= s + 1 || e > Lc) continue;
+                            for (uint32_t p = s; p + 1 < e; ++p) {
+                                if (!is_m ? (fwd[p] == 2 && fwd[p + 1] == 3) : (fwd[p] == 0 && fwd[p + 1] == 1)) ++n_cds_gt;
+                            }
+                        }
+                    }
+                    const double emp_gt_rate = double(n_int_3a) / std::max<double>(1.0, double(n_cds_gt));
+                    im.log_intron_open = std::clamp(std::log(std::clamp(emp_gt_rate, 1e-4, 0.08)), -6.5, -2.6);
+                    std::vector<int> ilv; ilv.reserve(int_lens_3a.size());
+                    for (const auto& p : int_lens_3a) ilv.push_back(p.first);
+                    std::sort(ilv.begin(), ilv.end());
+                    diag.intron_median_bp = double(ilv[ilv.size() / 2]);
+                }
+                std::vector<PredictedGene>().swap(train_3a);
+                release_os_heap();
+            }
+        }
+
+        release_os_heap();
+        auto [full_genes_u, _fsc_u] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
+        (void)_fsc_u;
+        auto cur_u = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes_u)));
+
+        double tau_u = 1e9;
+        decoy_hits = score_decoys(ub);
+        if (!has_global_coding) {
+            double net_gain = 0.0;
+            for (const auto& g : cur_u) net_gain += g.score_nats - g.evidence_nats;
+            for (const auto& d : decoy_hits) net_gain -= 1.5 * d.w * d.sc;
+            has_global_coding = (net_gain >= min_ev_floor);
+        }
+        filter_spatial_fdr(cur_u, decoy_hits, out.genes, tau_u, cfg.fdr_q);
+        cur_genes = std::move(cur_u);
+        tau_decoy = tau_u;
+    };
+
+    if (!cfg.universal_apply_dir.empty()) {
+        run_universal_stage3(cfg.universal_apply_dir);
+    } else {
+        decoy_hits = score_decoys(ub);
+        if (!plan_dir.empty()) {
+            double tau_plan = 1e9;
+            filter_spatial_fdr(cur_genes, decoy_hits, plan_genes, tau_plan, 0.05);
+        }
+        filter_spatial_fdr(cur_genes, decoy_hits, out.genes, tau_decoy, cfg.fdr_q);
     }
-    filter_spatial_fdr(cur_genes, decoy_hits, out.genes, tau_decoy, cfg.fdr_q);
 
     if (!plan_dir.empty()) {
         auto must_write = [](std::FILE* f, const void* buf, size_t sz, size_t n, const std::string& p) {
@@ -3567,8 +4456,9 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             const std::string mp = plan_dir + "/canon_meta.json";
             std::FILE* mf = std::fopen(mp.c_str(), "wb");
             if (!mf) throw std::runtime_error("Universal plan: failed to open " + mp);
-            if (std::fprintf(mf, "{\n  \"gcode\": %d,\n  \"splicing_on\": %s,\n  \"rbs_on\": %s,\n  \"has_global_coding\": %s,\n  \"n_genes_final\": %zu,\n  \"contigs\": [\n",
+            if (std::fprintf(mf, "{\n  \"gcode\": %d,\n  \"splicing_on\": %s,\n  \"rbs_on\": %s,\n  \"any_rna\": %s,\n  \"any_prot\": %s,\n  \"has_global_coding\": %s,\n  \"n_genes_final\": %zu,\n  \"contigs\": [\n",
                              gcode.table_id, splicing_on ? "true" : "false", bnd.use_rbs ? "true" : "false",
+                             any_rna ? "true" : "false", any_prot ? "true" : "false",
                              has_global_coding ? "true" : "false", plan_genes.size()) < 0) {
                 std::fclose(mf); throw std::runtime_error("Universal plan: write failed for " + mp);
             }
@@ -3640,13 +4530,6 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     merged_st.reserve(merged_fwd.size());
                     if (!is_m) merged_st = merged_fwd;
                     else for (auto rit = merged_fwd.rbegin(); rit != merged_fwd.rend(); ++rit) merged_st.push_back({uint32_t(L - rit->second), uint32_t(L - rit->first)});
-                    std::vector<uint8_t> rc_buf, rep_rc;
-                    const std::vector<uint8_t>& sq = is_m ? (rc_buf = revcomp_seq(contigs[ci].seq)) : contigs[ci].seq;
-                    const std::vector<uint8_t>* rp = nullptr;
-                    if (!drep_plus[ci].empty()) {
-                        if (is_m) { rep_rc.assign(drep_plus[ci].rbegin(), drep_plus[ci].rend()); rp = &rep_rc; }
-                        else rp = &drep_plus[ci];
-                    }
                     std::vector<const PredictedGene*> picked;
                     for (const PredictedGene* gp : glist) {
                         if ((g_seen++ % g_stride) == 0) picked.push_back(gp);
@@ -3663,15 +4546,14 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                     size_t idx_g = 0;
                     while (idx_g < gsp.size()) {
                         const size_t wlo = (gsp[idx_g].lo > 4096) ? (gsp[idx_g].lo - 4096) : 0;
-                        const size_t whi = std::min(L, wlo + 4194304);
-                        std::vector<uint8_t> wseq(sq.begin() + wlo, sq.begin() + whi);
+                        const size_t whi = std::min(L, wlo + 524288);
+                        std::vector<uint8_t> wseq = slice_strand_seq(contigs[ci].seq, is_m, wlo, whi);
                         auto wgc = compute_local_gc_bins_from_edges(wseq, gc_plus[0].bin_edges, n_gc_bins);
                         std::vector<float> wbpm(size_t(n_gc_bins), 0.25f);
             for (int g = 0; g < n_gc_bins; ++g) { const auto& p0g = bg.p0[size_t(std::min(g, int(bg.p0.size()) - 1))]; wbpm[size_t(g)] = float(std::clamp(p0g[0]*p0g[0] + p0g[1]*p0g[1] + p0g[2]*p0g[2] + p0g[3]*p0g[3], 0.25, 0.90)); }
                         auto wtand = compute_tandem_logp(wseq, &wgc.gc_bin, &wbpm);
-                        std::vector<uint8_t> wrep;
-                        const std::vector<uint8_t>* wrp = nullptr;
-                        if (rp) { wrep.assign(rp->begin() + wlo, rp->begin() + whi); wrp = &wrep; }
+                        std::vector<uint8_t> wrep = drep_plus[ci].empty() ? std::vector<uint8_t>{} : slice_strand_mask(drep_plus[ci], is_m, wlo, whi);
+                        const std::vector<uint8_t>* wrp = wrep.empty() ? nullptr : &wrep;
                         auto wpref = cod_model.build_prefix_sums(wseq, wgc, bg, wtand, nullptr, wrp, gcode);
                         auto eval_span = [&](size_t gpos, int f, size_t ncod) -> float {
                             if (ncod == 0 || gpos < wlo || gpos + ncod * 3 > whi) return 0.0f;
@@ -3773,72 +4655,93 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             if (!bcal.empty()) must_write(bf, bcal.data(), sizeof(BCalRec), bcal.size(), bcp);
             if (std::fclose(bf) != 0) throw std::runtime_error("Universal plan: close failed for " + bcp);
         }
-        if (has_global_coding && !plan_genes.empty()) {
+        if ((has_global_coding && !plan_genes.empty()) || total_acgt <= 25000000ULL) {
             struct Rec { uint32_t p; float s; };
             const std::string sp = plan_dir + "/base_sites.bin";
+            const std::string sp_tmp[4] = {sp + ".d", sp + ".a", sp + ".s", sp + ".e"};
+            const char kc_arr[4] = {'D', 'A', 'S', 'E'};
             std::FILE* sf = std::fopen(sp.c_str(), "wb");
             if (!sf) throw std::runtime_error("Universal plan: failed to open " + sp);
             uint32_t nb = 0;
             must_write(sf, &nb, 4, 1, sp);
-            constexpr size_t BCHUNK = 4194304; // 16 * 262,144 exact IIR tile multiple!
+            constexpr size_t BCHUNK = 524288;
             constexpr size_t BOV = 65536;
             for (size_t ci = 0; ci < NC; ++ci) {
                 const size_t L = contigs[ci].seq.size();
                 if (L < 200) continue;
                 const std::string pfx = "C" + std::to_string(ci);
                 const size_t nt = (L + BCHUNK - 1) / BCHUNK;
-                std::vector<std::vector<Rec>> td(2 * nt), ta(2 * nt), ts(2 * nt);
-#ifdef _OPENMP
-                #pragma omp parallel for schedule(dynamic, 1)
-#endif
-                for (size_t flat_i = 0; flat_i < 2 * nt; ++flat_i) {
-                    const int si = int(flat_i / nt);
-                    const size_t ti = flat_i % nt;
+                for (int si = 0; si < 2; ++si) {
                     const bool is_m = (si == 1);
+                    const char st_ch = is_m ? '-' : '+';
                     const auto& full_ev = is_m ? contigs[ci].ev_minus : contigs[ci].ev_plus;
-                        const size_t klo = ti * BCHUNK;
-                        const size_t khi = std::min(L, klo + BCHUNK);
-                        const size_t wlo = (klo > BOV) ? (klo - BOV) : 0;
-                        const size_t whi = std::min(L, khi + BOV);
-                        std::vector<uint8_t> wseq = slice_strand_seq(contigs[ci].seq, is_m, wlo, whi);
-                        StrandEvidence wev;
-                        for (const auto& j : full_ev.rna_juncs) {
-                            if (j.donor >= wlo && j.acceptor + 2 <= whi)
-                                wev.rna_juncs.push_back({uint32_t(j.donor - wlo), uint32_t(j.acceptor - wlo), j.count, j.log_bf});
+                    std::FILE* tf[4] = {nullptr, nullptr, nullptr, nullptr};
+                    size_t tot_c[4] = {0, 0, 0, 0};
+                    for (int c = 0; c < 4; ++c) {
+                        tf[c] = std::fopen(sp_tmp[c].c_str(), "wb");
+                        if (!tf[c]) throw std::runtime_error("Universal plan: failed to open " + sp_tmp[c]);
+                    }
+                    constexpr size_t BBATCH = 8;
+                    for (size_t t0_b = 0; t0_b < nt; t0_b += BBATCH) {
+                        const size_t bcnt = std::min(BBATCH, nt - t0_b);
+                        std::vector<std::array<std::vector<Rec>, 4>> bvec(bcnt);
+#ifdef _OPENMP
+                        #pragma omp parallel for schedule(dynamic, 1) if(bcnt > 1)
+#endif
+                        for (size_t j = 0; j < bcnt; ++j) {
+                            const size_t ti = t0_b + j;
+                            const size_t klo = ti * BCHUNK;
+                            const size_t khi = std::min(L, klo + BCHUNK);
+                            const size_t wlo = (klo > BOV) ? (klo - BOV) : 0;
+                            const size_t whi = std::min(L, khi + BOV);
+                            std::vector<uint8_t> wseq = slice_strand_seq(contigs[ci].seq, is_m, wlo, whi);
+                            StrandEvidence wev;
+                            for (const auto& j_ev : full_ev.rna_juncs) {
+                                if (j_ev.donor >= wlo && j_ev.acceptor + 2 <= whi)
+                                    wev.rna_juncs.push_back({uint32_t(j_ev.donor - wlo), uint32_t(j_ev.acceptor - wlo), j_ev.count, j_ev.log_bf});
+                            }
+                            for (const auto& p_ev : full_ev.prot_introns) {
+                                if (p_ev.donor >= wlo && p_ev.acceptor + 2 <= whi)
+                                    wev.prot_introns.push_back({uint32_t(p_ev.donor - wlo), uint32_t(p_ev.acceptor - wlo), p_ev.phase, p_ev.log_bf});
+                            }
+                            wev.index_introns(wseq.size());
+                            auto evs = extract_sparse_events(wseq, bnd, wev, im.enabled, bnd.allow_alt_starts, true, gcode);
+                            for (const auto& e : evs) {
+                                const size_t gp = wlo + e.pos;
+                                if (gp < klo || gp >= khi) continue;
+                                if (e.kind == EV_DONOR) bvec[j][0].push_back({uint32_t(gp), e.bnd_score});
+                                else if (e.kind == EV_ACCEPTOR) bvec[j][1].push_back({uint32_t(gp), e.bnd_score});
+                                else if (e.kind == EV_START) bvec[j][2].push_back({uint32_t(gp), e.bnd_score});
+                                else if (e.kind == EV_STOP) bvec[j][3].push_back({uint32_t(gp), e.bnd_score});
+                            }
                         }
-                        for (const auto& p_ev : full_ev.prot_introns) {
-                            if (p_ev.donor >= wlo && p_ev.acceptor + 2 <= whi)
-                                wev.prot_introns.push_back({uint32_t(p_ev.donor - wlo), uint32_t(p_ev.acceptor - wlo), p_ev.phase, p_ev.log_bf});
-                        }
-                        wev.index_introns(wseq.size());
-                        auto evs = extract_sparse_events(wseq, bnd, wev, im.enabled, bnd.allow_alt_starts, true, gcode);
-                        for (const auto& e : evs) {
-                            const size_t gp = wlo + e.pos;
-                            if (gp < klo || gp >= khi) continue;
-                            if (e.kind == EV_DONOR) td[flat_i].push_back({uint32_t(gp), e.bnd_score});
-                            else if (e.kind == EV_ACCEPTOR) ta[flat_i].push_back({uint32_t(gp), e.bnd_score});
-                            else if (e.kind == EV_START) ts[flat_i].push_back({uint32_t(gp), e.bnd_score});
+                        for (size_t j = 0; j < bcnt; ++j) {
+                            for (int c = 0; c < 4; ++c) {
+                                if (!bvec[j][c].empty()) {
+                                    must_write(tf[c], bvec[j][c].data(), sizeof(Rec), bvec[j][c].size(), sp_tmp[c]);
+                                    tot_c[c] += bvec[j][c].size();
+                                }
+                            }
                         }
                     }
-                for (int si = 0; si < 2; ++si) {
-                    const char st_ch = (si == 1) ? '-' : '+';
-                    const size_t base_k = size_t(si) * nt;
-                    auto flush_cat = [&](char kc, std::vector<std::vector<Rec>>& parts) {
-                        size_t tot = 0;
-                        for (size_t ti = 0; ti < nt; ++ti) tot += parts[base_k + ti].size();
-                        if (tot == 0) return;
-                        std::string k = pfx + "|" + kc + st_ch;
-                        uint32_t kl = uint32_t(k.size()), ne = uint32_t(tot);
-                        must_write(sf, &kl, 4, 1, sp); must_write(sf, k.data(), 1, kl, sp);
-                        must_write(sf, &ne, 4, 1, sp);
-                        for (size_t ti = 0; ti < nt; ++ti) {
-                            auto& v = parts[base_k + ti];
-                            if (!v.empty()) must_write(sf, v.data(), sizeof(Rec), v.size(), sp);
-                            std::vector<Rec>().swap(v);
+                    for (int c = 0; c < 4; ++c) {
+                        std::fclose(tf[c]);
+                        if (tot_c[c] > 0) {
+                            std::string k = pfx + "|" + kc_arr[c] + st_ch;
+                            uint32_t kl = uint32_t(k.size()), ne = uint32_t(tot_c[c]);
+                            must_write(sf, &kl, 4, 1, sp); must_write(sf, k.data(), 1, kl, sp);
+                            must_write(sf, &ne, 4, 1, sp);
+                            std::FILE* rf = std::fopen(sp_tmp[c].c_str(), "rb");
+                            if (!rf) throw std::runtime_error("Universal plan: failed to reopen " + sp_tmp[c]);
+                            std::vector<uint8_t> cbuf(262144);
+                            size_t nr = 0;
+                            while ((nr = std::fread(cbuf.data(), 1, cbuf.size(), rf)) > 0) must_write(sf, cbuf.data(), 1, nr, sp);
+                            std::fclose(rf);
+                            ++nb;
                         }
-                        ++nb;
-                    };
-                    flush_cat('D', td); flush_cat('A', ta); flush_cat('S', ts);
+                        std::remove(sp_tmp[c].c_str());
+                    }
+                    if (L >= 24000000ULL) release_os_heap();
                 }
             }
             if (std::fseek(sf, 0, SEEK_SET) != 0) { std::fclose(sf); throw std::runtime_error("Universal plan: seek failed for " + sp); }
@@ -3848,30 +4751,288 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
     }
     if (!cfg.universal_hook_dir.empty()) {
         seeds.clear(); seeds.shrink_to_fit();
+        std::vector<PredictedGene>().swap(plan_genes);
+        release_os_heap();
+        const int n_omp_h = std::max(1, (cfg.threads > 0) ? cfg.threads : 8);
         std::fprintf(stdout, "UNIVERSAL_PLAN_READY\n");
         std::fflush(stdout);
-        char cmd_buf[64] = {0};
-        if (std::fgets(cmd_buf, sizeof(cmd_buf), stdin) && std::strncmp(cmd_buf, "APPLY", 5) == 0) {
-            ub = UniversalBundle::load(cfg.universal_hook_dir);
-            auto [full_genes_u, _fsc_u] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, ub.active);
-            (void)_fsc_u;
-            auto cur_u = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_genes_u)));
+        std::unordered_map<std::string, size_t> name_to_idx;
+        for (size_t ci = 0; ci < NC; ++ci) name_to_idx[contigs[ci].name] = ci;
 
-            // Symmetric Stage-3 dinucleotide-shuffled decoy scoring reusing the exact dslices written to decoy_slices.fa
-            double tau_u = 1e9;
-            decoy_hits = score_decoys(ub);
-            if (!has_global_coding) {
-                // Codon bias alone could not show that this genome encodes proteins. The network may: total gene score
-                // without reads or homology, less 1.5 times the shuffled control's as in Stage 0, must reach the
-                // genome-wide Kraft bound for one gene. One strong gene or several weaker ones can carry it.
-                double net_gain = 0.0;
-                for (const auto& g : cur_u) net_gain += g.score_nats - g.evidence_nats;
-                for (const auto& d : decoy_hits) net_gain -= 1.5 * d.w * d.sc;
-                has_global_coding = (net_gain >= min_ev_floor);
+        char cmd_buf[4096] = {0};
+        while (std::fgets(cmd_buf, sizeof(cmd_buf), stdin)) {
+            if (std::strncmp(cmd_buf, "SCORE_BATCH ", 12) == 0) {
+                char in_p[1536] = {0}, out_p[1536] = {0};
+                int need_ib_i = 0;
+                if (std::sscanf(cmd_buf + 12, "%1535s %1535s %d", in_p, out_p, &need_ib_i) != 3) {
+                    throw std::runtime_error("SCORE_BATCH bad args");
+                }
+                if (!net_model.loaded || !net_model.fine_net.loaded) {
+                    throw std::runtime_error("SCORE_BATCH called without Fine1bpNet --neural-model");
+                }
+                const bool need_ib = (need_ib_i != 0);
+                std::FILE* fin = std::fopen(in_p, "rb");
+                if (!fin) throw std::runtime_error(std::string("SCORE_BATCH open in failed: ") + in_p);
+                uint32_t n_it = 0;
+                if (std::fread(&n_it, 4, 1, fin) != 1) { std::fclose(fin); throw std::runtime_error("SCORE_BATCH read n_it"); }
+                std::vector<std::vector<uint8_t>> b_seqs(n_it);
+                std::vector<std::vector<std::pair<uint32_t, uint32_t>>> b_spans(n_it);
+                for (uint32_t bi = 0; bi < n_it; ++bi) {
+                    uint32_t li = 0;
+                    if (std::fread(&li, 4, 1, fin) != 1) { std::fclose(fin); throw std::runtime_error("SCORE_BATCH read li"); }
+                    b_seqs[bi].resize(li);
+                    if (li > 0 && std::fread(b_seqs[bi].data(), 1, li, fin) != li) { std::fclose(fin); throw std::runtime_error("SCORE_BATCH read seq"); }
+                    uint32_t nsp = 0;
+                    if (std::fread(&nsp, 4, 1, fin) != 1) { std::fclose(fin); throw std::runtime_error("SCORE_BATCH read nsp"); }
+                    b_spans[bi].resize(nsp);
+                    if (nsp > 0 && std::fread(b_spans[bi].data(), sizeof(std::pair<uint32_t, uint32_t>), nsp, fin) != nsp) {
+                        std::fclose(fin); throw std::runtime_error("SCORE_BATCH read spans");
+                    }
+                }
+                std::fclose(fin);
+                std::remove(in_p);
+
+                constexpr int FULL_T       = 130944;
+                constexpr int CORE_S       = 98304;
+                constexpr int MAR_S        = 16320;
+                constexpr int SCOUT_BYPASS = 131072;
+                constexpr int FINE_CORE    = 98304;
+                constexpr int FINE_HALO    = 8192;  // >= 8,188 exact 10-block half-RF & multiple of 96/64 (0.0 seam drift!)
+                constexpr float QS         = 8.0f;
+
+                struct SJob { uint32_t bi; size_t off; size_t clen; };
+                std::vector<SJob> sjobs;
+                std::vector<std::vector<float>> scout_tr(n_it);
+                for (uint32_t bi = 0; bi < n_it; ++bi) {
+                    const size_t W = b_seqs[bi].size();
+                    if (W <= size_t(SCOUT_BYPASS)) continue;
+                    scout_tr[bi].assign((W + 11) / 12, -10.0f);
+                    for (size_t off = 0; off < W; off += size_t(CORE_S)) {
+                        sjobs.push_back({bi, off, std::min<size_t>(size_t(CORE_S), W - off)});
+                    }
+                }
+                if (!sjobs.empty()) {
+                    std::vector<NeuralWorkspace> s_ws(static_cast<size_t>(n_omp_h));
+#ifdef _OPENMP
+                    #pragma omp parallel num_threads(n_omp_h)
+#endif
+                    {
+#ifdef _OPENMP
+                        const int tid = omp_get_thread_num();
+#else
+                        const int tid = 0;
+#endif
+                        NeuralWorkspace& ws = s_ws[size_t(tid)];
+                        std::vector<uint8_t> tbuf;
+                        std::vector<float> sbuf;
+#ifdef _OPENMP
+                        #pragma omp for schedule(dynamic, 2)
+#endif
+                        for (size_t ji = 0; ji < sjobs.size(); ++ji) {
+                            const auto& jb = sjobs[ji];
+                            const auto& wseq = b_seqs[jb.bi];
+                            const size_t W = wseq.size();
+                            tbuf.assign(FULL_T, 4);
+                            const int64_t ss = int64_t(jb.off) - MAR_S, se = ss + FULL_T;
+                            const int64_t cs = std::max<int64_t>(0, ss), ce = std::min<int64_t>(int64_t(W), se);
+                            if (ce > cs) std::memcpy(tbuf.data() + (cs - ss), wseq.data() + cs, size_t(ce - cs));
+                            sbuf.resize(size_t(FULL_T / 12));
+                            net_model.forward_scout(tbuf.data(), FULL_T, gcode.table_id, ws, sbuf.data());
+                            const size_t u_off = jb.off / 12;
+                            const size_t nb = (jb.clen + 11) / 12;
+                            const size_t u_base = size_t(MAR_S / 12);
+                            for (size_t u = 0; u < nb && (u_off + u) < scout_tr[jb.bi].size(); ++u) {
+                                scout_tr[jb.bi][u_off + u] = sbuf[u_base + u];
+                            }
+                        }
+                    }
+                }
+
+                std::vector<std::vector<std::pair<uint32_t, uint32_t>>> f_ivs(n_it);
+                for (uint32_t bi = 0; bi < n_it; ++bi) {
+                    const uint32_t W = uint32_t(b_seqs[bi].size());
+                    if (W == 0) continue;
+                    if (W <= uint32_t(SCOUT_BYPASS)) {
+                        f_ivs[bi].emplace_back(0u, W);
+                        continue;
+                    }
+                    std::vector<std::pair<uint32_t, uint32_t>> raw;
+                    for (const auto& [gs, ge] : b_spans[bi]) {
+                        if (ge > gs && gs < W) raw.emplace_back(gs, std::min(W, ge));
+                    }
+                    const auto& st = scout_tr[bi];
+                    for (size_t u = 0; u < st.size(); ++u) {
+                        if (st[u] >= -1.25f) {
+                            const uint32_t p = uint32_t(u * 12);
+                            const uint32_t a = (p > 8192u) ? (p - 8192u) : 0u;
+                            const uint32_t b = std::min(W, p + 8204u);
+                            if (b > a) raw.emplace_back(a, b);
+                        }
+                    }
+                    if (!raw.empty()) {
+                        std::sort(raw.begin(), raw.end());
+                        auto& mg = f_ivs[bi];
+                        mg.push_back(raw[0]);
+                        for (size_t k = 1; k < raw.size(); ++k) {
+                            if (raw[k].first <= mg.back().second + 16384u) {
+                                mg.back().second = std::max(mg.back().second, raw[k].second);
+                            } else {
+                                mg.push_back(raw[k]);
+                            }
+                        }
+                    }
+                }
+                std::vector<std::vector<float>>().swap(scout_tr);
+
+                // Initialize barren desert to negative coding/intron log-odds (-3.0 nats/bp = -24 quantized; 0 on N-bases)
+                // so SCOUT-skipped desert never receives a neutral 0-LLR plateau above scored non-coding DNA!
+                constexpr int8_t DESERT_Q = -24;
+                std::vector<std::vector<int8_t>> o_bf0(n_it), o_bf1(n_it), o_bf2(n_it), o_ib0(n_it);
+                std::vector<std::vector<float>> o_sd(n_it), o_sa(n_it), o_ss(n_it), o_se(n_it);
+                std::vector<std::vector<uint32_t>> o_pd(n_it), o_pa(n_it), o_ps(n_it), o_pe(n_it);
+                struct FJob { uint32_t bi; uint32_t c0; uint32_t c1; };
+                std::vector<FJob> fjobs;
+
+                for (uint32_t bi = 0; bi < n_it; ++bi) {
+                    const auto& wseq = b_seqs[bi];
+                    const size_t W = wseq.size();
+                    o_bf0[bi].assign(W, DESERT_Q);
+                    o_bf1[bi].assign(W, DESERT_Q);
+                    o_bf2[bi].assign(W, DESERT_Q);
+                    if (need_ib) o_ib0[bi].assign(W, 0);
+                    for (size_t gp = 0; gp < W; ++gp) {
+                        if (wseq[gp] >= 4) {
+                            o_bf0[bi][gp] = 0; o_bf1[bi][gp] = 0; o_bf2[bi][gp] = 0;
+                            if (need_ib) o_ib0[bi][gp] = 0;
+                        }
+                    }
+                    for (const auto& [ia, ib] : f_ivs[bi]) {
+                        const size_t hi = (W >= 3u) ? std::min<size_t>(size_t(ib), W - 2u) : 0u;
+                        for (size_t i = size_t(ia); i < hi; ++i) {
+                            const uint8_t b0 = wseq[i], b1 = wseq[i + 1], b2 = wseq[i + 2];
+                            if ((b0 | b1) >= 4) continue;
+                            if ((b0 == 2 && (b1 == 3 || b1 == 1)) || (b0 == 0 && b1 == 3)) o_pd[bi].push_back(uint32_t(i));
+                            if (b0 == 0 && (b1 == 2 || b1 == 1)) o_pa[bi].push_back(uint32_t(i));
+                            if (b2 < 4 && (b0 == 0 || b0 == 2 || b0 == 3) && b1 == 3 && b2 == 2) o_ps[bi].push_back(uint32_t(i));
+                            if (b0 == 3 && b2 < 4 && is_stop_codon(b0, b1, b2, gcode)) o_pe[bi].push_back(uint32_t(i));
+                        }
+                        for (uint32_t c0 = ia; c0 < ib; c0 += uint32_t(FINE_CORE)) {
+                            fjobs.push_back({bi, c0, std::min<uint32_t>(ib, c0 + uint32_t(FINE_CORE))});
+                        }
+                    }
+                    o_sd[bi].assign(o_pd[bi].size(), -10.0f);
+                    o_sa[bi].assign(o_pa[bi].size(), -10.0f);
+                    o_ss[bi].assign(o_ps[bi].size(), -10.0f);
+                    o_se[bi].assign(o_pe[bi].size(), 0.0f);
+                }
+
+                if (!fjobs.empty()) {
+                    const int n_fn_nt = std::min(n_omp_h, 8);
+                    std::vector<Fine1bpWorkspace> fn_ws(static_cast<size_t>(n_fn_nt));
+#ifdef _OPENMP
+                    #pragma omp parallel num_threads(n_fn_nt)
+#endif
+                    {
+#ifdef _OPENMP
+                        const int tid = omp_get_thread_num();
+#else
+                        const int tid = 0;
+#endif
+                        Fine1bpWorkspace& fws = fn_ws[size_t(tid)];
+                        std::vector<uint8_t> fseq;
+                        std::vector<float> out8;
+#ifdef _OPENMP
+                        #pragma omp for schedule(dynamic, 1)
+#endif
+                        for (size_t fi = 0; fi < fjobs.size(); ++fi) {
+                            const auto& fj = fjobs[fi];
+                            const uint32_t bi = fj.bi;
+                            const auto& wseq = b_seqs[bi];
+                            const int64_t W = int64_t(wseq.size());
+                            const int clen = int(fj.c1 - fj.c0);
+                            const int eff_L = (((clen + 2 * FINE_HALO) + 63) / 64) * 64;
+                            fseq.assign(size_t(eff_L), 4);
+                            const int64_t ss = int64_t(fj.c0) - FINE_HALO, se = ss + eff_L;
+                            const int64_t cs = std::max<int64_t>(0, ss), ce = std::min<int64_t>(W, se);
+                            if (ce > cs) std::memcpy(fseq.data() + (cs - ss), wseq.data() + cs, size_t(ce - cs));
+                            out8.resize(size_t(eff_L) * 8u);
+                            net_model.fine_net.forward(fseq.data(), eff_L, gcode.table_id, fws, out8.data());
+
+                            const float* fn_c = out8.data() + size_t(FINE_HALO) * 8u;
+                            const size_t o0 = size_t(fj.c0), o1 = size_t(fj.c1);
+                            for (int i = 0; i < clen; ++i) {
+                                const size_t gp = o0 + size_t(i);
+                                if (wseq[gp] >= 4) {
+                                    o_bf0[bi][gp] = 0; o_bf1[bi][gp] = 0; o_bf2[bi][gp] = 0;
+                                    if (need_ib) o_ib0[bi][gp] = 0;
+                                } else {
+                                    const float* fn = fn_c + size_t(i) * 8u;
+                                    o_bf0[bi][gp] = int8_t(std::clamp<int>(int(std::lrintf(fn[0] * QS)), -127, 127));
+                                    o_bf1[bi][gp] = int8_t(std::clamp<int>(int(std::lrintf(fn[1] * QS)), -127, 127));
+                                    o_bf2[bi][gp] = int8_t(std::clamp<int>(int(std::lrintf(fn[2] * QS)), -127, 127));
+                                    if (need_ib) {
+                                        o_ib0[bi][gp] = int8_t(std::clamp<int>(int(std::lrintf(fn[3] * QS)), -127, 127));
+                                    }
+                                }
+                            }
+                            auto fill_s = [&](const std::vector<uint32_t>& pvec, std::vector<float>& svec, int fch) {
+                                auto it0 = std::lower_bound(pvec.begin(), pvec.end(), uint32_t(o0));
+                                auto it1 = std::lower_bound(pvec.begin(), pvec.end(), uint32_t(o1));
+                                for (auto it = it0; it != it1; ++it) {
+                                    const size_t idx = size_t(it - pvec.begin());
+                                    const size_t rel = size_t(*it) - o0;
+                                    svec[idx] = std::clamp(fn_c[rel * 8u + size_t(fch)], -15.0f, 15.0f);
+                                }
+                            };
+                            fill_s(o_pd[bi], o_sd[bi], 4);
+                            fill_s(o_pa[bi], o_sa[bi], 5);
+                            fill_s(o_ps[bi], o_ss[bi], 6);
+                            fill_s(o_pe[bi], o_se[bi], 7);
+                        }
+                    }
+                }
+                release_os_heap();
+                std::FILE* fout = std::fopen(out_p, "wb");
+                if (!fout) throw std::runtime_error(std::string("SCORE_BATCH open out failed: ") + out_p);
+                std::fwrite(&n_it, 4, 1, fout);
+                for (uint32_t bi = 0; bi < n_it; ++bi) {
+                    const uint32_t li = uint32_t(b_seqs[bi].size());
+                    std::fwrite(&li, 4, 1, fout);
+                    if (li > 0) {
+                        std::fwrite(o_bf0[bi].data(), 1, li, fout);
+                        std::fwrite(o_bf1[bi].data(), 1, li, fout);
+                        std::fwrite(o_bf2[bi].data(), 1, li, fout);
+                        if (need_ib) std::fwrite(o_ib0[bi].data(), 1, li, fout);
+                    }
+                    auto w_sv = [&](const std::vector<uint32_t>& pv, const std::vector<float>& sv) {
+                        const uint32_t ns = uint32_t(pv.size());
+                        std::fwrite(&ns, 4, 1, fout);
+                        if (ns > 0) {
+                            std::fwrite(pv.data(), 4, ns, fout);
+                            std::fwrite(sv.data(), 4, ns, fout);
+                        }
+                    };
+                    w_sv(o_pd[bi], o_sd[bi]);
+                    w_sv(o_pa[bi], o_sa[bi]);
+                    w_sv(o_ps[bi], o_ss[bi]);
+                    w_sv(o_pe[bi], o_se[bi]);
+                }
+                std::fclose(fout);
+                release_os_heap();
+                std::fprintf(stdout, "SCORED_OK\n");
+                std::fflush(stdout);
+            } else if (std::strncmp(cmd_buf, "APPLY", 5) == 0) {
+                run_universal_stage3(cfg.universal_hook_dir);
+                break;
+            } else if (std::strncmp(cmd_buf, "ABSTAIN", 7) == 0) {
+                if (stratified_em) {
+                    auto [full_ab_g, _fsc] = decode_tasks(all_tasks, cod_model, bnd, im, operon_ov, true, splicing_on, false);
+                    cur_genes = resolve_antisense_shadows(deduplicate_seam_overlaps(std::move(full_ab_g)));
+                    (void)_fsc;
+                    filter_spatial_fdr(cur_genes, decoy_hits, out.genes, tau_decoy, cfg.fdr_q);
+                }
+                break;
             }
-            filter_spatial_fdr(cur_u, decoy_hits, out.genes, tau_u, cfg.fdr_q);
-            cur_genes = std::move(cur_u);
-            tau_decoy = tau_u;
         }
     }
     for (auto& g : nested_intron_genes(cur_genes, out.genes, decoy_hits, cfg.fdr_q)) out.genes.push_back(std::move(g));

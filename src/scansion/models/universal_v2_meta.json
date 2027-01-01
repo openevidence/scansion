@@ -1,25 +1,21 @@
 {
-  "model_id": "universal_v2_int8",
-  "filename": "universal_v2_int8.onnx",
-  "sha256": "fdec41b7dedbb1bd91dbfc3ed745d1e1febf1c1e92b58a7c4652dc2ab4cab10f",
-  "gc4_filename": "universal_v2_gc4_int8.onnx",
-  "gc4_sha256": "559a27b3a24d40528f77359c3059377731ef922e89cc48b3cda13b932852cc9b",
-  "gpu_fp16_filename": "universal_v2_fp16.onnx",
-  "gpu_fp16_sha256": "9ef39ce29e6d2064657a694e326bdff0aa9cee4fff51395b669768df0ab16784",
-  "tile_len": 65536,
-  "core_len": 49152,
-  "margin_len": 8192,
-  "receptive_field_bp": 16377,
+  "model_id": "scansion_v21_native_int8",
+  "filename": "scansion_v21.smod",
+  "sha256": "14a85cad2a600f48f418ba6a7b51d4f9229780a88b95a2d0b666316d272e3d7f",
+  "tile_len": 131072,
+  "core_len": 98304,
+  "margin_len": 16384,
+  "receptive_field_bp": 130944,
   "quant_scale": 8.0,
   "site_log_shifts": [
-    0.0,
-    0.0,
-    0.0
+    -3.24023,
+    -3.0293,
+    -3.91211
   ],
   "supported_genetic_codes": [
     1,
     4,
+    6,
     11
-  ],
-  "training_corpus_genomes": 445
+  ]
 }

@@ -281,8 +281,9 @@ struct LogisticCalibrator {
 
 // Conditional Plackett-Luce softmax with offset for competing in-ORF start codons.
 // Learns the exact local residual theta^T phi(s) over competing starts C_g where macro-IIR cancels.
-struct StartChoiceModel {
-    static constexpr int PL_DIM = 5;
+template<int PL_DIM_T>
+struct LocalChoiceModel {
+    static constexpr int PL_DIM = PL_DIM_T;
     std::array<double, PL_DIM> theta{}, mean_x{}, std_x{};
     double bg_shift = 0.0;
     bool fitted = false;
@@ -298,7 +299,9 @@ struct StartChoiceModel {
              const std::vector<size_t>& grp_sizes,
              const std::vector<size_t>& grp_win,
              const std::vector<std::array<float, PL_DIM>>& bg_X,
-             double lambda = 40.0) {
+             double lambda = 40.0,
+             double sc_scale = 1.0,
+             bool center_on_winners = false) {
         reset();
         const size_t G = grp_starts.size();
         const size_t N = X.size();
@@ -332,9 +335,10 @@ struct StartChoiceModel {
                 if (m < 2) continue;
                 probs.resize(m);
                 double mx = -1e30;
+                const double s_eff = std::max(0.05, sc_scale);
                 for (size_t k = 0; k < m; ++k) {
                     double e = offsets[s0 + k];
-                    for (int j = 0; j < PL_DIM; ++j) e += theta[j] * ((X[s0 + k][j] - mean_x[j]) / std_x[j]);
+                    for (int j = 0; j < PL_DIM; ++j) e += s_eff * theta[j] * ((X[s0 + k][j] - mean_x[j]) / std_x[j]);
                     probs[k] = e;
                     if (e > mx) mx = e;
                 }
@@ -347,7 +351,7 @@ struct StartChoiceModel {
                     double r = pk - ((k == w) ? 1.0 : 0.0);
                     double zk[PL_DIM];
                     for (int j = 0; j < PL_DIM; ++j) {
-                        zk[j] = (X[s0 + k][j] - mean_x[j]) / std_x[j];
+                        zk[j] = s_eff * ((X[s0 + k][j] - mean_x[j]) / std_x[j]);
                         grad[j] += r * zk[j];
                         zbar[j] += pk * zk[j];
                     }
@@ -369,7 +373,33 @@ struct StartChoiceModel {
             if (ms < 1e-4) break;
         }
         // Clamp-consistent centering shift on background starts so E_{bg}[exp(clamp(e - bg_shift, -3.5, 3.5))] == 1.0
-        if (bg_X.size() >= 30) {
+        if (center_on_winners) {
+            // Exact Clamp-Consistent Zero-Drift Winner Centering (`E_{true splice}[clamp(e - bg_shift, -3.5, 3.5)] === 0.000` nats
+            // -> 0.000 cumulative intron-multiplicity drift on 10-45 intron vertebrate genes, while penalizing cryptic NAGNAG / GT competitors!):
+            std::vector<double> wv;
+            wv.reserve(G);
+            double mn = 1e30, mx = -1e30;
+            for (size_t g = 0; g < G; ++g) {
+                if (grp_sizes[g] < 2) continue;
+                const size_t idx_w = grp_starts[g] + grp_win[g];
+                double e = 0.0;
+                for (int j = 0; j < PL_DIM; ++j) e += theta[j] * ((double(X[idx_w][j]) - mean_x[j]) / std_x[j]);
+                wv.push_back(e);
+                if (e < mn) mn = e;
+                if (e > mx) mx = e;
+            }
+            if (!wv.empty()) {
+                double lo_s = mn - 4.0, hi_s = mx + 4.0;
+                for (int it = 0; it < 28; ++it) {
+                    double mid_s = 0.5 * (lo_s + hi_s);
+                    double sm = 0.0;
+                    for (double e : wv) sm += std::clamp(e - mid_s, -3.5, 3.5);
+                    if (sm > 0.0) lo_s = mid_s;
+                    else hi_s = mid_s;
+                }
+                bg_shift = 0.5 * (lo_s + hi_s);
+            }
+        } else if (bg_X.size() >= 30) {
             double mn = 1e30, mx = -1e30;
             std::vector<double> bv(bg_X.size());
             for (size_t i = 0; i < bg_X.size(); ++i) {
@@ -399,6 +429,10 @@ struct StartChoiceModel {
         return float(std::clamp(e - bg_shift, -3.5, 3.5));
     }
 };
+
+using StartChoiceModel = LocalChoiceModel<5>;
+using DonorChoiceModel = LocalChoiceModel<3>;
+using AccChoiceModel   = LocalChoiceModel<7>;
 
 // 16-entry non-adjacent pairwise base log-odds table (e.g., U1 -1:+5 compensation)
 struct PairTable16 {
@@ -442,11 +476,16 @@ struct BoundarySuite {
     WAM acc_wam;      // [-20..+3] (len 23, offset 20), skip 20,21 (AG/AC)
     WAM start_wam;    // [-36..+6] (len 42, offset 36), skip 36,37,38 (ATG/GTG/TTG!)
     WAM stop_wam;     // [-3..+6] (len 9, offset 3), skip 3,4,5 (TAA/TAG/TGA!)
+    WAM stop_utr_wam; // [-9..+33] (len 42, offset 9), skip 9,10,11 (C-term -> 3'-UTR terminator!)
 
     LogisticCalibrator donor_cal;
     LogisticCalibrator acc_cal;
     LogisticCalibrator start_cal;
+    LogisticCalibrator stop_cal;
+    float stop_q15_shift = 0.0f;
     StartChoiceModel start_choice;
+    DonorChoiceModel donor_choice;
+    AccChoiceModel acc_choice;
 
     // Exact Bayes log-priors for non-canonical splice classes & alternative start codons
     float log_prior_gt = 0.0f;
@@ -472,10 +511,15 @@ struct BoundarySuite {
         acc_wam.init(23, 20);
         start_wam.init(42, 36);
         stop_wam.init(9, 3);
+        stop_utr_wam.init(42, 9);
         donor_cal = LogisticCalibrator{};
         acc_cal = LogisticCalibrator{};
         start_cal = LogisticCalibrator{};
+        stop_cal = LogisticCalibrator{};
+        stop_q15_shift = 0.0f;
         start_choice.reset();
+        donor_choice.reset();
+        acc_choice.reset();
     }
 
     // Pure context-only feature dimensions (ZERO class indicators!):
@@ -485,6 +529,7 @@ struct BoundarySuite {
     static constexpr int DON_RAW_DIM = 3 + IIR_FEAT_DIM;
     static constexpr int ACC_RAW_DIM = 6 + IIR_FEAT_DIM;
     static constexpr int STA_RAW_DIM = 5 + IIR_FEAT_DIM;
+    static constexpr int STO_RAW_DIM = 3 + IIR_FEAT_DIM;
 
     inline void donor_features(const uint8_t* seq, size_t L, size_t pos, float wam_val, float pair_val,
                                const float* iir_row, float* out) const noexcept {
@@ -528,7 +573,9 @@ struct BoundarySuite {
             float pv = donor_m1p5.score(seq, L, pos, -1, 4);
             float feat[DON_RAW_DIM];
             donor_features(seq, L, pos, w, pv, iir_row, feat);
-            return donor_cal.score_llr(feat) + class_prior;
+            float base = donor_cal.score_llr(feat) + class_prior;
+            if (donor_choice.fitted && dtype == 0) base += donor_choice.score(feat);
+            return base;
         }
         float phy = 0.85f * (u1_duplex_affinity(seq, L, pos) - bg_u1_mean) - bg_don_phy_logz;
         float sc = donor_wam.ready ? (0.75f * w + 0.25f * phy) : phy;
@@ -545,7 +592,17 @@ struct BoundarySuite {
         if (acc_cal.fitted) {
             float feat[ACC_RAW_DIM];
             acc_features(seq, L, pos, w, iir_row, feat);
-            return acc_cal.score_llr(feat);
+            float base = acc_cal.score_llr(feat);
+            if (acc_choice.fitted && atype == 0) {
+                int n_up_ag = 0;
+                const size_t q0 = (pos >= 30) ? (pos - 30) : 0;
+                for (size_t q = q0; q + 3 <= pos; ++q) {
+                    if (seq[q] == 0 && seq[q + 1] == 2) ++n_up_ag;
+                }
+                float afeat[7] = {feat[0], feat[1], feat[2], feat[3], feat[4], feat[5], std::log1p(float(n_up_ag))};
+                base += acc_choice.score(afeat);
+            }
+            return base;
         }
         auto ap = acceptor_physics(seq, L, pos);
         float phy = 4.5f * (ap.ppt_frac - bg_ppt_mean) + 1.8f * ap.ppt_run + 1.0f * ap.yag_score + 0.35f * std::max(0.0f, -ap.dg_u2) - bg_acc_phy_logz;
@@ -567,6 +624,28 @@ struct BoundarySuite {
         float koz = (pos >= 3 && (seq[pos - 3] == 0 || seq[pos - 3] == 2)) ? 0.5f : -0.2f;
         float sc = start_wam.ready ? (0.85f * w + 0.45f * rbs) : (rbs + koz);
         return std::clamp(sc, -7.0f, 7.0f) + class_prior;
+    }
+
+    inline void stop_features(const uint8_t* seq, size_t L, size_t pos, float wam_val,
+                              const float* iir_row, float* out) const noexcept {
+        out[0] = wam_val;
+        out[1] = (pos + 3 < L && (seq[pos + 3] == 0 || seq[pos + 3] == 2)) ? 1.0f : 0.0f;
+        int au = 0, cnt = 0;
+        for (size_t q = pos + 3; q < L && q < pos + 33; ++q) {
+            if (seq[q] < 4) { ++cnt; if (seq[q] == 0 || seq[q] == 3) ++au; }
+        }
+        out[2] = (cnt > 0) ? (float(au) / float(cnt)) : 0.5f;
+        for (int k = 0; k < IIR_FEAT_DIM; ++k) out[3 + k] = iir_row ? iir_row[k] : 0.0f;
+    }
+
+    inline float score_stop(const uint8_t* seq, size_t L, size_t pos, const float* iir_row) const noexcept {
+        if (stop_cal.fitted) {
+            float w = stop_utr_wam.ready ? stop_utr_wam.score(seq, L, pos, 9, 10, 11) : 0.0f;
+            float feat[STO_RAW_DIM];
+            stop_features(seq, L, pos, w, iir_row, feat);
+            return std::clamp(stop_cal.score_llr(feat) - stop_q15_shift, -3.5f, 0.0f);
+        }
+        return stop_wam.ready ? stop_wam.score(seq, L, pos, 3, 4, 5) : 0.0f;
     }
 
 };

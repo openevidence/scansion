@@ -217,7 +217,9 @@ def _find_cxx() -> str:
 
 
 def _build_and_run_serial(tmp_path: Path, cxx: str) -> str:
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_cgi_invariance.cpp"
     exe = tmp_path / "chk_cgi_invariance"
     src.write_text(_INVARIANCE_CPP)
@@ -250,7 +252,9 @@ def test_fit_cgi_openmp_matches_serial(tmp_path: Path):
         pytest.skip("compiler does not support -fopenmp")
 
     out_serial = _build_and_run_serial(tmp_path, cxx)
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_cgi_invariance.cpp"
     exe_omp = tmp_path / "chk_cgi_invariance_omp"
     base_flags = ["-O2", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_GLIBCXX_ASSERTIONS", f"-I{core_dir}", str(src)]

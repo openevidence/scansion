@@ -58,7 +58,7 @@ def _make_multi_contig_spliced(seed: int = 20261221) -> list[tuple[str, str]]:
 
 def test_all_n_padding_invariance_eukaryote_and_repeat(tmp_path: Path):
     """Adding 1 N or 100 kb of N in an unrelated contig must change 0 calls in both ab-initio and universal modes."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261222)
     base_txt = "".join(f">{k}\n{v}\n" for k, v in ctgs)
     fa0 = tmp_path / "base.fa"; fa0.write_text(base_txt)
@@ -79,7 +79,7 @@ def test_all_n_padding_invariance_eukaryote_and_repeat(tmp_path: Path):
 
 def test_gcode_validation_and_case_insensitive_auto(tmp_path: Path):
     """Malformed --gcode ('abc', '6.0', '99', '-1') and unsupported '12' must fail loudly (exit 2, no output file); 'Auto' works."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261223)
     fa = tmp_path / "g.fa"
     fa.write_text("".join(f">{k}\n{v}\n" for k, v in ctgs))
@@ -99,7 +99,7 @@ def test_gcode_validation_and_case_insensitive_auto(tmp_path: Path):
 
 def test_six_adversarial_body_stubs_abstain_with_convex_wbody_zero(tmp_path: Path):
     """Constant-zero, white-noise, smooth AR(1), GC-only, sign-flipped, and frame-rotated stubs must give w_body=0, bs=1, l_cds=0."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261224)
     fa = tmp_path / "g.fa"
     fa.write_text("".join(f">{k}\n{v}\n" for k, v in ctgs))
@@ -150,7 +150,7 @@ def test_six_adversarial_body_stubs_abstain_with_convex_wbody_zero(tmp_path: Pat
 
 def test_default_universal_with_rna_and_protein_evidence(tmp_path: Path):
     """Default universal mode must cleanly accept RNA GTF and spliced protein GFF3 evidence."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261225)
     fa = tmp_path / "g.fa"
     fa.write_text("".join(f">{k}\n{v}\n" for k, v in ctgs))
@@ -262,7 +262,7 @@ def test_hook_matches_plan_apply_and_reports_empty_apply_termination_reason(tmp_
 
 def test_hook_interrupt_leaves_no_orphan_process(tmp_path: Path):
     """If communicate() is interrupted mid-APPLY (e.g. KeyboardInterrupt), scansion-core must be terminated cleanly."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261227)
     fa = tmp_path / "asm.fa"
     fa.write_text("".join(f">{k}\n{v}\n" for k, v in ctgs))
@@ -292,7 +292,7 @@ def test_hook_interrupt_leaves_no_orphan_process(tmp_path: Path):
 
 def test_all_n_intermediate_and_multi_non_acgt_invariance(tmp_path: Path):
     """Intermediate-length all-N, empty, and all-IUPAC contigs must not shift canonical indices, OOF folds, or decoy shuffles."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261222)
     l0, l1 = len(ctgs[0][1]), len(ctgs[1][1])
     mid_len = (l0 + l1) // 2
@@ -352,7 +352,7 @@ def test_all_n_intermediate_and_multi_non_acgt_invariance(tmp_path: Path):
 
 def test_all_n_single_contig_with_genes_and_all_n_only(tmp_path: Path):
     """Prepending large all-N and empty contigs to a single real contig preserves ci=0, predictions, and decoy shuffles."""
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261222)
     single_seq = ctgs[0][1] + ctgs[1][1]
     fa_base = tmp_path / "single_base.fa"

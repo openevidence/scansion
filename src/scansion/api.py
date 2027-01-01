@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -11,9 +12,17 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
-from .io import write_cds_fasta, write_gtf, write_proteins_fasta
+from .io import (
+    is_gzip_file,
+    open_text_in,
+    open_text_out,
+    validate_fasta_file,
+    write_cds_fasta,
+    write_gtf,
+    write_proteins_fasta,
+)
 
 
 @dataclass
@@ -114,7 +123,7 @@ def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
     tx_order: List[str] = []
     exon_rows: Dict[str, List[Tuple[int, int, int]]] = {}
     gene_has_tx: set[str] = set()
-    with open(gff3_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_text_in(gff3_path) as fh:
         for line in fh:
             if not line or line.startswith("#"):
                 continue
@@ -133,18 +142,19 @@ def _parse_gff3_predictions(gff3_path: Path) -> List[GenePrediction]:
                 p5, p3 = _parse_partial_flags(amap, strand)
                 gene_meta[gid] = (chrom, strand, sc, p5, p3)
             elif ftype == "mRNA":
-                tid = amap.get("ID", "")
-                gid = amap.get("Parent", tid)
+                tid = amap.get("Parent", "")
+                mrna_id = amap.get("ID", "")
+                gid = tid if tid else mrna_id
                 sc = float(score_str) if score_str != "." else 0.0
                 p5, p3 = _parse_partial_flags(amap, strand)
                 if gid in gene_meta and score_str == ".":
                     sc = gene_meta[gid][2]
-                tx_preds[tid] = GenePrediction(
-                    gene_id=gid, transcript_id=tid, chrom=chrom, strand=strand,
+                tx_preds[mrna_id] = GenePrediction(
+                    gene_id=gid, transcript_id=mrna_id, chrom=chrom, strand=strand,
                     exons=[], score=sc, phases=[], partial_5p=p5, partial_3p=p3,
                 )
-                tx_order.append(tid)
-                exon_rows[tid] = []
+                tx_order.append(mrna_id)
+                exon_rows[mrna_id] = []
                 gene_has_tx.add(gid)
             elif ftype == "CDS":
                 pid = amap.get("Parent", "")
@@ -189,6 +199,13 @@ def _normalize_genetic_code(genetic_code: str | int) -> str:
     return str(v)
 
 
+def _check_input_file(p: Path, label: str) -> None:
+    if p.is_dir():
+        raise IsADirectoryError(f"{label} path is a directory: {p}")
+    if not p.is_file():
+        raise FileNotFoundError(f"{label} file not found: {p}")
+
+
 def annotate(
     genome_fasta: str | Path,
     output_gff3: Optional[str | Path] = None,
@@ -207,20 +224,50 @@ def annotate(
     model: str = "universal",
     seed: Optional[int] = None,
     pbx: Optional[str | os.PathLike] = None,
+    gene_id_map: Optional[Mapping[str, str] | str | os.PathLike] = None,
+    reference_gff: Optional[str | os.PathLike] = None,
     _scorer_override=None,
+    _prevalidated_fasta: bool = False,
 ) -> AnnotationResult:
-    """Annotate eukaryotic or prokaryotic genes from raw genomic FASTA (zero retraining).
-
-    Operates cleanly across three seamlessly unified evidence modes under ONE core model:
-      - ab initio (rna=None, proteins=None)
-      - + RNA-seq / isoform evidence (rna=<WEFT GTF/GFF3 or splice-junction TSV>)
-      - + Protein-homology evidence (proteins=<PARALLAX BLAST6 TSV or spliced GFF3>)
-    """
+    """Annotate eukaryotic or prokaryotic genes from raw genomic FASTA (zero retraining)."""
     genetic_code = _normalize_genetic_code(genetic_code)
+    if not (isinstance(fdr, (int, float)) and not isinstance(fdr, bool) and math.isfinite(float(fdr)) and 0.0 < float(fdr) <= 1.0):
+        raise ValueError(f"Invalid fdr {fdr!r}; expected a finite float in (0, 1].")
+    if isinstance(threads, bool) or int(threads) < 0:
+        raise ValueError(f"Invalid threads {threads!r}; expected an integer >= 0.")
+    threads = int(threads)
+    if model not in ("ab-initio", "universal"):
+        raise ValueError(f"Unknown model {model!r}; expected 'ab-initio' or 'universal'.")
+
     core_bin = _locate_core_binary()
     genome_path = Path(genome_fasta)
-    if not genome_path.is_file():
-        raise FileNotFoundError(f"Genome FASTA not found: {genome_path}")
+    if not _prevalidated_fasta:
+        validate_fasta_file(genome_path)
+    if rna is not None:
+        _check_input_file(Path(rna), "RNA evidence")
+    if proteins is not None:
+        _check_input_file(Path(proteins), "Protein evidence")
+    if reference_gff is not None:
+        _check_input_file(Path(reference_gff), "Reference GFF")
+
+    # Pre-validate & load --pbx and --gene-id-map BEFORE running prediction so errors fail immediately with 0 partial outputs!
+    pbx_summary = None
+    eff_gene_map: Optional[Mapping[str, str]] = None
+    if gene_id_map is not None:
+        if isinstance(gene_id_map, (str, os.PathLike)):
+            _check_input_file(Path(gene_id_map), "Gene ID map TSV")
+            from .pbx import load_gene_id_map_tsv
+            eff_gene_map = load_gene_id_map_tsv(gene_id_map)
+        else:
+            eff_gene_map = gene_id_map
+    if pbx is not None:
+        from .pbx import PbxExpressionSummary, load_pbx_expression
+        pbx_summary = pbx if isinstance(pbx, PbxExpressionSummary) else load_pbx_expression(pbx)
+
+    to_stdout = (output_gff3 is not None and str(output_gff3) == "-")
+    dest_gff: Optional[Path] = None if (output_gff3 is None or to_stdout) else Path(output_gff3)
+    if dest_gff is not None and dest_gff.is_dir():
+        raise IsADirectoryError(f"Output GFF3 path is a directory: {dest_gff}")
 
     tmp_root: Optional[str] = None
     if tmp_dir is not None:
@@ -230,16 +277,20 @@ def annotate(
 
     with tempfile.TemporaryDirectory(prefix="scansion_", dir=tmp_root) as td:
         td_path = Path(td)
-        gff_out = Path(output_gff3) if output_gff3 is not None else (td_path / "predictions.gff3")
-        gff_out.parent.mkdir(parents=True, exist_ok=True)
+        stage_gff = td_path / "predictions.gff3"
         diag_path = td_path / "diag.json"
 
         def _unpack_gz(src_p: Path, prefix: str, default_name: str) -> Path:
-            if str(src_p).lower().endswith(".gz"):
-                inner = src_p.name[:-3] if len(src_p.name) > 3 else default_name
-                decomp = td_path / f"{prefix}_{inner}"
-                with gzip.open(src_p, "rb") as fin, open(decomp, "wb") as fout:
-                    shutil.copyfileobj(fin, fout)
+            if str(src_p).lower().endswith(".gz") and src_p.stat().st_size > 0 and not is_gzip_file(src_p):
+                raise ValueError(f"Invalid or corrupt gzip input (missing gzip magic bytes): {src_p}")
+            if is_gzip_file(src_p):
+                stem = src_p.name[:-3] if str(src_p).lower().endswith(".gz") and len(src_p.name) > 3 else default_name
+                decomp = td_path / f"{prefix}_{stem}"
+                try:
+                    with gzip.open(src_p, "rb") as fin, open(decomp, "wb") as fout:
+                        shutil.copyfileobj(fin, fout)
+                except (gzip.BadGzipFile, EOFError, OSError) as exc:
+                    raise ValueError(f"Corrupt or truncated gzip input '{src_p}': {exc}") from exc
                 return decomp
             return src_p
 
@@ -247,7 +298,7 @@ def annotate(
         cmd = [
             str(core_bin),
             "-i", str(in_fa),
-            "-o", str(gff_out),
+            "-o", str(stage_gff),
             "--diag", str(diag_path),
             "--fdr", str(fdr),
             "--gcode", str(genetic_code),
@@ -271,29 +322,29 @@ def annotate(
                 print(f"[SCANSION] Running ab-initio core on {genome_path.name}...", file=sys.stderr, flush=True)
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if proc.returncode != 0:
-                raise RuntimeError(f"scansion-core exited with {proc.returncode}:\n{proc.stderr}")
-        elif model == "universal":
+                raise RuntimeError(f"scansion-core exited with {proc.returncode}: {proc.stderr.strip()}")
+        else:
             from .universal import run_universal_pipeline
             univ_info = run_universal_pipeline(
-                core_bin, in_fa, gff_out, diag_path, cmd, threads,
+                core_bin, in_fa, stage_gff, diag_path, cmd, threads,
                 genetic_code=genetic_code,
                 tmp_dir=tmp_root,
                 quiet=quiet,
                 _scorer_override=_scorer_override,
             )
-        else:
-            raise ValueError(f"Unknown model {model!r}; expected 'ab-initio' or 'universal'.")
 
-        genes = _parse_gff3_predictions(gff_out)
+        genes = _parse_gff3_predictions(stage_gff)
         pbx_val = None
-        if pbx is not None:
+        if pbx_summary is not None:
             from .pbx import annotate_with_pbx
             pbx_val = annotate_with_pbx(
-                gff_out,
-                pbx,
-                output_gff3=(gff_out if output_gff3 is not None else None),
+                stage_gff,
+                pbx_summary,
+                gene_id_map=eff_gene_map,
+                reference_gff=reference_gff,
+                output_gff3=(stage_gff if output_gff3 is not None else None),
             )
-        if output_gff3 is not None and gff_out.is_file():
+        if output_gff3 is not None and stage_gff.is_file():
             from . import __version__
             from .provenance import (
                 compute_annotation_merkle,
@@ -303,16 +354,36 @@ def annotate(
             )
             fm = compute_fasta_merkle(in_fa)
             am = compute_annotation_merkle(genes)
-            msha = "ab-initio" if (model == "ab-initio" or (univ_info and univ_info.get("universal_abstained"))) else str(univ_info.get("model_sha256") or "")
+            msha = (
+                "ab-initio"
+                if (model == "ab-initio" or (univ_info and univ_info.get("universal_abstained")))
+                else str(univ_info.get("model_sha256") or "")
+            )
             pr_root = compute_provenance_root(fm, am, msha, __version__)
             stamp_gff3_provenance(
-                gff_out,
+                stage_gff,
                 fasta_merkle=fm,
                 annotation_merkle=am,
                 provenance_root=pr_root,
                 model_sha256=msha,
                 version=__version__,
             )
+            if to_stdout:
+                sys.stdout.write(stage_gff.read_text(encoding="utf-8", errors="surrogateescape"))
+                sys.stdout.flush()
+            elif dest_gff is not None:
+                dest_gff.parent.mkdir(parents=True, exist_ok=True)
+                if str(dest_gff).lower().endswith(".gz"):
+                    tmp_gz = td_path / "final_out.gff3.gz"
+                    with open_text_out(tmp_gz) as gzf:
+                        gzf.write(stage_gff.read_text(encoding="utf-8", errors="surrogateescape"))
+                    shutil.move(str(tmp_gz), str(dest_gff))
+                else:
+                    shutil.move(str(stage_gff), str(dest_gff))
+                if pbx_val is not None:
+                    from dataclasses import replace as _dc_replace
+                    pbx_val = _dc_replace(pbx_val, annotated_gff3=dest_gff)
+
         diag_dict = json.loads(diag_path.read_text(encoding="utf-8")) if diag_path.is_file() else {}
         diag = AnnotationDiagnostics(**{k: v for k, v in diag_dict.items() if hasattr(AnnotationDiagnostics, k)})
 
@@ -326,7 +397,7 @@ def annotate(
         return AnnotationResult(
             genes=genes,
             diagnostics=diag,
-            gff3_path=Path(output_gff3) if output_gff3 is not None else None,
+            gff3_path=dest_gff,
             universal_diagnostics=(univ_info if univ_info else None),
             pbx_validation=pbx_val,
         )
@@ -346,6 +417,8 @@ def predict_genes(
     quiet: bool = True,
 ) -> AnnotationResult:
     """In-memory convenience wrapper accepting `{contig_name: dna_string}`."""
+    if not sequences:
+        raise ValueError("Empty sequences dict passed to predict_genes().")
     tmp_root = str(Path(tmp_dir)) if tmp_dir is not None else None
     if tmp_root is not None:
         Path(tmp_root).mkdir(parents=True, exist_ok=True)

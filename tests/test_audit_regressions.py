@@ -115,7 +115,9 @@ def test_zero_internal_stops_and_zero_hybrid_u2u12_introns(tmp_path: Path):
 
 def test_exact_15mer_counter_no_saturation_at_150mb():
     """ExactRepeatCounter15 must NOT saturate on >= 150 Mb of unique sequence (regression for B1)."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     import shutil, tempfile
     cxx = shutil.which("x86_64-conda-linux-gnu-g++") or shutil.which("g++") or shutil.which("clang++")
     if not cxx:
@@ -169,7 +171,9 @@ def test_prokaryote_with_stray_junction_stays_intronless(tmp_path: Path):
 
 def test_canonical_u2_branchpoint_duplex_energy():
     """Canonical U2 snRNA 3'-AUGAUG-5' must strongly pair with consensus TACTAAC branchpoint."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     import shutil, tempfile
     cxx = shutil.which("x86_64-conda-linux-gnu-g++") or shutil.which("g++") or shutil.which("clang++")
     if not cxx:
@@ -218,7 +222,9 @@ def test_scattered_iupac_bases_no_zero_gene_collapse():
 
 def test_last_tile_iir_backward_pass_exact_parity(tmp_path: Path):
     """trailing EV_RIGHT_EDGE (pos==L) must NOT stall backward IIR pass on last tile."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_iir_last_tile.cpp"
     exe = tmp_path / "chk_iir_last_tile"
     src.write_text(
@@ -285,7 +291,9 @@ def test_predict_genes_forwards_explicit_genetic_code():
 
 def test_repeat_mask_pos0_and_thread_determinism(tmp_path: Path):
     """pos=0 repeat must not poison downstream masking, and 1t vs 8t must be bit-exact."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_rep_pos0.cpp"
     exe = tmp_path / "chk_rep_pos0"
     src.write_text(
@@ -321,7 +329,9 @@ def test_repeat_mask_pos0_and_thread_determinism(tmp_path: Path):
 
 def test_v130_iir_full_rank_and_no_collinearity(tmp_path: Path):
     """IIR channels c1 (GC-skew) and c3 (YY) must NOT be collinear (previously ch1 == -2*ch3)."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_iir_rank.cpp"
     exe = tmp_path / "chk_iir_rank"
     src.write_text(
@@ -352,7 +362,9 @@ def test_v130_iir_full_rank_and_no_collinearity(tmp_path: Path):
 
 def test_v130_bg5_and_coding_mixture_normalization(tmp_path: Path):
     """5th-order interpolated BackgroundModel and 2-component dicodon CodingModel must sum to 1.0."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_norm.cpp"
     exe = tmp_path / "chk_norm"
     src.write_text(
@@ -422,7 +434,9 @@ def test_v130_fragmented_nanochromosomes_splicing_detected(tmp_path: Path):
 
 def test_v130_sample_blocks_proportional_mixed_sizes(tmp_path: Path):
     """sample_blocks_proportional must not starve full blocks when mixed with short scaffolds."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     src = tmp_path / "chk_samp.cpp"
     exe = tmp_path / "chk_samp"
     src.write_text(

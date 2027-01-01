@@ -1,5 +1,6 @@
 #include "engine.hpp"
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -14,12 +15,15 @@ static inline bool is_fasta_ws(unsigned char c) noexcept {
     return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r';
 }
 
+
 static std::vector<ContigInput> read_fasta(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open FASTA: " + path);
     std::vector<ContigInput> out;
     std::unordered_set<std::string> seen_names;
-    std::string line, cur_name, cur_seq;
+    std::string line, cur_name;
+    std::vector<uint8_t> cur_seq, cur_soft;
+    bool cur_has_soft = false;
     bool file_has_upper = false;
     auto flush_contig = [&]() {
         if (cur_name.empty()) return;
@@ -34,21 +38,15 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
         }
         ContigInput c;
         c.name = uname;
-        c.seq = encode_seq(cur_seq);
-        bool has_soft = false;
-        for (char ch : cur_seq) {
-            if (is_softmasked_base(ch)) has_soft = true;
-            else if (ch == 'A' || ch == 'C' || ch == 'G' || ch == 'T' || ch == 'U') file_has_upper = true;
-            if (has_soft && file_has_upper) break;
-        }
-        if (has_soft) {
-            c.softmask_bits.assign((cur_seq.size() + 7) / 8, 0);
-            for (size_t p = 0; p < cur_seq.size(); ++p) {
-                if (is_softmasked_base(cur_seq[p])) c.softmask_bits[p >> 3] |= uint8_t(1u << (p & 7));
-            }
+        cur_seq.shrink_to_fit();
+        c.seq = std::move(cur_seq);
+        if (cur_has_soft) {
+            cur_soft.shrink_to_fit();
+            c.softmask_bits = std::move(cur_soft);
         }
         cur_seq.clear();
-        cur_seq.shrink_to_fit();
+        cur_soft.clear();
+        cur_has_soft = false;
         out.push_back(std::move(c));
     };
     auto process_line = [&]() {
@@ -60,12 +58,33 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
             size_t sp = line.find_first_of(" \t", p);
             cur_name = (p < line.size()) ? line.substr(p, sp == std::string::npos ? std::string::npos : sp - p)
                                          : ("contig_" + std::to_string(out.size() + 1));
-            cur_seq.clear();
         } else {
-            line.erase(std::remove_if(line.begin(), line.end(), [](char ch) { return is_fasta_ws(static_cast<unsigned char>(ch)); }), line.end());
-            if (line.empty()) return;
-            if (cur_name.empty()) cur_name = "contig_1";
-            cur_seq += line;
+            bool any_base = false;
+            for (char ch : line) {
+                const unsigned char uch = static_cast<unsigned char>(ch);
+                if (is_fasta_ws(uch)) continue;
+                if (!any_base) {
+                    if (cur_name.empty()) cur_name = "contig_1";
+                    any_base = true;
+                }
+                const size_t pos = cur_seq.size();
+                cur_seq.push_back(encode_base(ch));
+                if (is_softmasked_base(ch)) {
+                    if (!cur_has_soft) {
+                        cur_has_soft = true;
+                        cur_soft.assign((pos >> 3) + 1, 0);
+                    } else if ((pos >> 3) >= cur_soft.size()) {
+                        cur_soft.resize((pos >> 3) + 1, 0);
+                    }
+                    cur_soft[pos >> 3] |= uint8_t(1u << (pos & 7));
+                } else if (ch == 'A' || ch == 'C' || ch == 'G' || ch == 'T' || ch == 'U') {
+                    file_has_upper = true;
+                }
+            }
+            if (cur_has_soft) {
+                const size_t need_sb = (cur_seq.size() + 7) / 8;
+                if (cur_soft.size() < need_sb) cur_soft.resize(need_sb, 0);
+            }
         }
     };
     // Split on LF or CR; empty lines are ignored by process_line(), so CRLF
@@ -76,6 +95,9 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
         const std::streamsize n = in.gcount();
         if (n <= 0) break;
         const size_t len = static_cast<size_t>(n);
+        for (size_t z = 0; z < len; ++z) {
+            if (buf[z] == '\0') throw std::runtime_error("Binary NUL byte in FASTA input: " + path);
+        }
         size_t i = 0;
         while (i < len) {
             const size_t start = i;
@@ -91,8 +113,9 @@ static std::vector<ContigInput> read_fasta(const std::string& path) {
     if (!line.empty()) process_line();
     flush_contig();
     if (!file_has_upper) {
-        for (auto& c : out) c.softmask_bits.clear();
+        for (auto& c : out) { std::vector<uint8_t>().swap(c.softmask_bits); }
     }
+    release_os_heap();
     return out;
 }
 
@@ -525,7 +548,7 @@ static void write_gff3(
             << "ID=" << gid << gptag << "\n";
 
         auto emit_tx = [&](const std::string& tid, const std::vector<std::pair<uint32_t, uint32_t>>& exs,
-                           double sc, bool p5, bool p3) {
+                           double sc, bool p5, bool p3, uint8_t iph) {
             if (exs.empty()) return;
             uint32_t ts = exs.front().first + 1;
             uint32_t te = exs.back().second;
@@ -535,13 +558,13 @@ static void write_gff3(
                 << "ID=" << tid << ";Parent=" << gid << tptag << "\n";
             std::vector<int> phases(exs.size(), 0);
             if (g.strand == '+') {
-                size_t cum = 0;
+                size_t cum = (3 - (iph % 3)) % 3;
                 for (size_t k = 0; k < exs.size(); ++k) {
                     phases[k] = int((3 - (cum % 3)) % 3);
                     cum += (exs[k].second - exs[k].first);
                 }
             } else {
-                size_t cum = 0;
+                size_t cum = (3 - (iph % 3)) % 3;
                 for (size_t k = exs.size(); k-- > 0;) {
                     phases[k] = int((3 - (cum % 3)) % 3);
                     cum += (exs[k].second - exs[k].first);
@@ -556,10 +579,10 @@ static void write_gff3(
                     << "ID=" << tid << ".cds;Parent=" << tid << "\n";
             }
         };
-        emit_tx(gid + ".t1", g.exons, g.score_nats, g.partial_5p, g.partial_3p);
+        emit_tx(gid + ".t1", g.exons, g.score_nats, g.partial_5p, g.partial_3p, g.init_phase);
         for (size_t m = 0; m < g.alt_isoforms.size(); ++m) {
             const auto& iso = g.alt_isoforms[m];
-            emit_tx(gid + ".t" + std::to_string(m + 2), iso.exons, iso.score_nats, iso.partial_5p, iso.partial_3p);
+            emit_tx(gid + ".t" + std::to_string(m + 2), iso.exons, iso.score_nats, iso.partial_5p, iso.partial_3p, iso.init_phase);
         }
     }
 }
@@ -570,6 +593,15 @@ int main(int argc, char** argv) {
         EngineConfig cfg;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
+            if (a == "--version" || a == "-V") {
+#ifdef _OPENMP
+                const int omp_on = 1, max_t = omp_get_max_threads();
+#else
+                const int omp_on = 0, max_t = 1;
+#endif
+                std::cout << "scansion-core 2.1.0 omp=" << omp_on << " max_threads=" << max_t << "\n";
+                return 0;
+            }
             if (a == "-i" && i + 1 < argc) fa_path = argv[++i];
             else if (a == "-o" && i + 1 < argc) out_path = argv[++i];
             else if (a == "--rna" && i + 1 < argc) rna_path = argv[++i];
@@ -578,8 +610,16 @@ int main(int argc, char** argv) {
             else if (a == "--universal-plan" && i + 1 < argc) cfg.universal_plan_dir = argv[++i];
             else if (a == "--universal-apply" && i + 1 < argc) cfg.universal_apply_dir = argv[++i];
             else if (a == "--universal-hook" && i + 1 < argc) cfg.universal_hook_dir = argv[++i];
+            else if ((a == "--neural-model" || a == "--pyramid-model") && i + 1 < argc) cfg.neural_model_path = argv[++i];
             else if (a == "--fdr" && i + 1 < argc) cfg.fdr_q = std::stod(argv[++i]);
-            else if (a == "-t" && i + 1 < argc) cfg.threads = std::stoi(argv[++i]);
+            else if (a == "-t" && i + 1 < argc) {
+                int tv = std::stoi(argv[++i]);
+                if (tv <= 0) {
+                    std::cerr << "Invalid -t value (expected >= 1): " << tv << "\n";
+                    return 2;
+                }
+                cfg.threads = tv;
+            }
             else if (a == "--seed" && i + 1 < argc) cfg.seed = std::stoull(argv[++i]);
             else if (a == "--no-partial") cfg.allow_partial = false;
             else if (a == "--gcode" && i + 1 < argc) {
@@ -600,7 +640,7 @@ int main(int argc, char** argv) {
             std::cerr << "Usage: scansion-core -i <genome.fa> -o <out.gff3> [--rna <gtf|junc.tsv>] [--proteins <blast6.tsv|spliced.gff3>] [--fdr 0.05] [-t threads] [--seed u64] [--diag diag.json]\n";
             return 2;
         }
-        if (!(cfg.fdr_q > 0.0 && cfg.fdr_q <= 1.0)) {
+        if (!std::isfinite(cfg.fdr_q) || !(cfg.fdr_q > 0.0 && cfg.fdr_q <= 1.0)) {
             std::cerr << "Invalid --fdr value (expected in (0, 1]): " << cfg.fdr_q << "\n";
             return 2;
         }

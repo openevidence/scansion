@@ -30,7 +30,7 @@ import numpy as np
 import pytest
 
 import scansion
-from scansion.cuda_accel import compute_tiled_iir_cpu_reference
+from _iir_ref import compute_tiled_iir_cpu_reference
 from scansion.universal import _fit_2fold_oof_weight
 
 BASES = np.array(list("ACGT"))
@@ -119,7 +119,9 @@ def _ov50(preds, truth, chrom: str) -> int:
 def test_mid_intron_ngap_invariance_cpp_and_end_to_end(tmp_path: Path):
     """N bases must emit zero neural body/intron potential, and mid-intron N-gaps must not annihilate introns."""
     cxx = _find_cxx()
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include "engine.hpp"
 #include <cmath>
@@ -244,7 +246,9 @@ def test_sparse_chromosome_fdr_density_invariance_and_nesting():
 def test_heteroscedastic_multi_gc_pooling_invariance(tmp_path: Path):
     """Minority high-GC and AT-rich compartments must retain SOLO recall without false repeat/CGI pooling."""
     cxx = _find_cxx()
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include "coding.hpp"
 #include <iostream>
@@ -313,7 +317,9 @@ int main() {
 def test_empirical_bayes_dicodon_concentration_no_small_contig_overfit(tmp_path: Path):
     """Empirical-Bayes dicodon shrinkage must guarantee 6-mer OOF >= 3-mer OOF on 230 kb chromosomes."""
     cxx = _find_cxx()
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include "coding.hpp"
 #include <cmath>
@@ -388,7 +394,9 @@ def test_universal_respects_dispersed_repeat_mask(tmp_path: Path):
     """Multi-copy dispersed ORF repeats must be suppressed identically in ab-initio and universal modes."""
     cxx = shutil.which("g++") or shutil.which("clang++")
     assert cxx is not None
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include <cmath>
 #include <cstdio>
@@ -520,7 +528,9 @@ def test_bcal_upstream_negatives_exclude_both_strands(tmp_path: Path):
 def test_rna_depth_normalized_calibration_and_zero_hijack(tmp_path: Path):
     """Zero-read rows must be dropped, 1-read BF must shrink monotonically with depth, and noise rows must not hijack NAGNAG sites."""
     cxx = _find_cxx()
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include "evidence.hpp"
 #include <iostream>
@@ -604,7 +614,9 @@ int main() {
 def test_tiled_iir_cpu_reference_matches_cpp_on_heteroscedastic_524kb(tmp_path: Path):
     """CPU reference compute_tiled_iir_cpu_reference must match C++ iir_field.hpp to < 1e-5 on >256 kb contigs."""
     cxx = _find_cxx()
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     rng = np.random.default_rng(2026)
     L = 524_288
     seq_u8 = np.concatenate([
@@ -828,7 +840,9 @@ def test_predict_genes_seed_forwarding_and_symmetric_site_temp(tmp_path: Path, m
 
     cxx = shutil.which("g++") or shutil.which("clang++")
     assert cxx is not None
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include <cmath>
 #include <cstdio>
@@ -878,7 +892,9 @@ def test_rna_log_bf_nonfinite_guards_and_ht_tile_order_unbiased(tmp_path: Path):
     """compute_rna_log_bf must never return NaN on +/-inf/NaN, and HT sampling must be unbiased across tile orderings."""
     cxx = shutil.which("g++") or shutil.which("clang++")
     assert cxx is not None
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include <cmath>
 #include <iostream>

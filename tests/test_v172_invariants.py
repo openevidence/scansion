@@ -15,7 +15,9 @@ from scansion.cli import main as cli_main
 
 def test_continuous_log_copy_number_repeat_weight_and_h2_packing(tmp_path: Path):
     """Packed 1-byte repeat mask must keep full 3-bit h2 for base EM while scaling 4-bit copy_f smoothly from 8x to 25x."""
-    core_dir = Path(scansion.__file__).resolve().parent / "_core"
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "scansion" / "_core"
+    if not core_dir.is_dir():
+        core_dir = Path(scansion.__file__).resolve().parent / "_core"
     cpp = r"""
 #include <cassert>
 #include <cmath>

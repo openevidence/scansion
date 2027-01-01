@@ -135,7 +135,7 @@ def _download_file(url: str, dest: Path) -> None:
     if dest.is_file() and dest.stat().st_size > 0:
         return
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "scansion-reproduce/1.7.5"})
+    req = urllib.request.Request(url, headers={"User-Agent": "scansion-reproduce/2.1.0"})
     with urllib.request.urlopen(req, timeout=180) as resp, open(tmp, "wb") as out:
         shutil.copyfileobj(resp, out)
     tmp.replace(dest)
@@ -328,11 +328,11 @@ def run_quick(threads: int, out_json: Optional[Path]) -> int:
         # 1. Negative controls: 200-kb uniform DNA + 200-kb dinucleotide-shuffled + 100-kb tandem repeat -> 0 FP!
         unif_seq = "".join("ACGT"[k] for k in rng.integers(0, 4, size=200_000))
         fa_u = td / "unif.fa"; fa_u.write_text(f">unif_200kb\n{unif_seq}\n", encoding="utf-8")
-        r_u = annotate(fa_u, td / "unif.gff3", model="ab-initio", threads=threads, quiet=True)
+        r_u = annotate(fa_u, td / "unif.gff3", model="universal", threads=threads, quiet=True)
         # Reversed coding-free control & tandem repeat control
         tan_seq = ("CAG" * 10_000) + ("AATTCCGG" * 8_000)
         fa_t = td / "tan.fa"; fa_t.write_text(f">tandem\n{tan_seq}\n", encoding="utf-8")
-        r_t = annotate(fa_t, td / "tan.gff3", model="ab-initio", threads=threads, quiet=True)
+        r_t = annotate(fa_t, td / "tan.gff3", model="universal", threads=threads, quiet=True)
         checks["negative_controls"] = {
             "uniform_200kb_fp": len(r_u.genes),
             "tandem_repeat_fp": len(r_t.genes),
@@ -462,7 +462,8 @@ def run_all(data_dir: Path, threads: int, genomes_filter: Optional[Sequence[str]
             res = annotate(fa, og, model="universal", genetic_code=entry["gcode"], threads=threads, tmp_dir=td, quiet=True)
             wall_s = round(time.perf_counter() - t0, 2)
             p_ex, p_loci, p_in = _load_cds_features(og)
-            rss_mb = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0, 1)
+            _rss_div = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+            rss_mb = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / _rss_div, 1)
             inc = _run_optional_incumbents(fa, ref_ex, ref_loci, ref_in, threads, td) if entry["group"] == "prokaryote" else {}
         row = {
             "id": entry["id"],

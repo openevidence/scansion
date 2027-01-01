@@ -1,47 +1,55 @@
 [build-system]
-requires = ["setuptools>=77.0.3", "wheel"]
+requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "scansion"
-version = "1.7.5"
-description = "Zero-retrain eukaryotic and prokaryotic gene prediction with zero tuning knobs."
+version = "2.1.0"
+description = "SCANSION: Zero-retrain eukaryotic and prokaryotic gene predictor with zero tuning knobs"
 readme = "README.md"
+requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
 authors = [
-  { name = "Alexander Tarashansky", email = "atarashansky@openevidence.com" },
+    { name = "Alexander Tarashansky", email = "alec@openevidence.com" }
 ]
-keywords = ["genomics", "gene-prediction", "genome-annotation", "bioinformatics", "splicing"]
+keywords = ["genomics", "gene-prediction", "genome-annotation", "eukaryotes", "splice-sites", "bioinformatics"]
 classifiers = [
-  "Development Status :: 4 - Beta",
-  "Intended Audience :: Science/Research",
-  "Programming Language :: C++",
-  "Programming Language :: Python :: 3",
-  "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-  "numpy>=1.24",
-  "onnxruntime>=1.16",
+    "numpy>=1.24",
 ]
 
+[project.urls]
+Homepage = "https://github.com/openevidence/scansion"
+Repository = "https://github.com/openevidence/scansion"
+Issues = "https://github.com/openevidence/scansion/issues"
+Changelog = "https://github.com/openevidence/scansion/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
-universal = ["onnxruntime>=1.16"]
-cuda = ["torch>=2.1"]
-dev = ["pytest>=8.0", "build>=1.2", "twine>=5.0"]
+dev = [
+    "pytest>=7.4",
+    "scipy>=1.10",
+]
 
 [project.scripts]
 scansion = "scansion.cli:main"
 
 [tool.setuptools]
-package-dir = {"" = "src"}
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["scansion._core*"]
 
 [tool.setuptools.package-data]
-scansion = ["_core/*.hpp", "_core/*.cpp", "bin/scansion-core*", "models/*.onnx", "models/*.json"]
+scansion = ["bin/*", "models/*.smod", "models/*.json"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+[tool.setuptools.exclude-package-data]
+scansion = ["_core/*", "_core/**/*"]
+"*" = ["*.cpp", "*.hpp", "*.o"]

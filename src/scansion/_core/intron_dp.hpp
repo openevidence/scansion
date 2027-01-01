@@ -48,6 +48,9 @@ struct IntronModel {
     double alpha = 1.35;
     double gamma = 5e-6;
     double l0 = 40.0;
+    double emp_mean_len = 400.0;
+    int p50_len = 400;
+    int p98_len = 20000;
     double log_Z_poly = 0.0;
 
     // Smooth continuous Log-Normal internal-exon definition parameters (fitted in EM!)
@@ -189,6 +192,13 @@ struct IntronModel {
               ? std::clamp(1.0 + double(hill_n) / hill_sum, 1.05, 1.55)
               : 1.35;
         int p98 = vals[(vals.size() * 98) / 100];
+        p50_len = std::max(30, p50);
+        p98_len = std::max(80, p98);
+        {
+            double wsum = 0.0, lsum = 0.0;
+            for (const auto& [len, w] : lengths) if (len >= 20 && w > 0.05) { wsum += w; lsum += w * double(len); }
+            emp_mean_len = (wsum > 0.0) ? std::max(30.0, lsum / wsum) : double(p50_len);
+        }
         gamma = std::clamp(1.0 / std::max(150000.0, double(p98) * 4.0), 1e-7, 6.7e-6);
         l0 = std::clamp(double(p25) * 0.5, 20.0, 250.0);
 
@@ -252,6 +262,7 @@ struct PredictedIsoform {
     double alt_rna_nats = 0.0; // log Bayes factor of the weakest junction that .t1 does not use
     bool partial_5p = false;
     bool partial_3p = false;
+    uint8_t init_phase = 0;
 };
 
 struct PredictedGene {
@@ -264,6 +275,7 @@ struct PredictedGene {
     double rna_evidence_nats = 0.0;
     bool partial_5p = false;
     bool partial_3p = false;
+    uint8_t init_phase = 0;
     std::vector<PredictedIsoform> alt_isoforms; // posterior/RNA-supported alternative coding isoforms (.t2, .t3, ...)
 };
 
@@ -345,7 +357,7 @@ inline std::vector<SparseEvent> extract_sparse_events(
     events.push_back({uint32_t(L), EV_RIGHT_EDGE, 0, 0, 0, 0.0f});
 
     std::vector<float> iir_feats;
-    bool need_iir = compute_iir && (bnd.donor_cal.fitted || bnd.acc_cal.fitted || bnd.start_cal.fitted);
+    bool need_iir = compute_iir && (bnd.donor_cal.fitted || bnd.acc_cal.fitted || bnd.start_cal.fitted || bnd.stop_cal.fitted);
     if (need_iir) {
         size_t n_in = events.size();
         while (n_in > 0 && events[n_in - 1].pos >= L) --n_in;
@@ -369,7 +381,7 @@ inline std::vector<SparseEvent> extract_sparse_events(
         } else if (e.kind == EV_START) {
             e.bnd_score = bnd.score_start(seq.data(), L, e.pos, e.subtype, iir_row, e.pad);
         } else if (e.kind == EV_STOP) {
-            e.bnd_score = bnd.stop_wam.ready ? bnd.stop_wam.score(seq.data(), L, e.pos, 3, 4, 5) : 0.0f;
+            e.bnd_score = bnd.score_stop(seq.data(), L, e.pos, iir_row);
         }
     }
     return events;

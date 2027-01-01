@@ -2,8 +2,8 @@
 """Self-contained public reproducibility & invariant verification suite for SCANSION.
 
 Runs cleanly offline on synthetic eukaryotic, prokaryotic, and negative-control genomes
-using the installed `scansion` package (testing BOTH default `--model universal` ONNX
-and `--model ab-initio`), with an optional `--ncbi-ecoli` flag to also verify live
+using the installed `scansion` package (testing BOTH default `--model universal` native
+C++20 SIMD neural network and `--model ab-initio`), with an optional `--ncbi-ecoli` flag to also verify live
 RefSeq *E. coli* K-12 accuracy if internet access is available.
 
 Usage:
@@ -463,8 +463,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         fa_m = td / "bact_m.fa"; fa_m.write_text(f">c1\n{bact_seq + pad + te_orf.lower() + pad}\n", encoding="utf-8")
         te_lo = len(bact_seq) + len(pad) + 12
         te_hi = te_lo + len(te_orf) - 11
-        ru = scansion.annotate(fa_u, td / "bu.gff3", output_proteins=td / "bu.faa", output_cds=td / "bu.fna", genetic_code=11, model="ab-initio", threads=args.threads, seed=42, quiet=True)
-        rm = scansion.annotate(fa_m, td / "bm.gff3", genetic_code=11, model="ab-initio", threads=args.threads, seed=42, quiet=True)
+        ru = scansion.annotate(fa_u, td / "bu.gff3", output_proteins=td / "bu.faa", output_cds=td / "bu.fna", genetic_code="auto", model="universal", threads=args.threads, seed=42, quiet=True)
+        rm = scansion.annotate(fa_m, td / "bm.gff3", genetic_code="auto", model="universal", threads=args.threads, seed=42, quiet=True)
         n_te_u = sum(1 for g in ru.genes if min(g.end, te_hi) - max(g.start, te_lo) >= 300)
         n_te_m = sum(1 for g in rm.genes if min(g.end, te_hi) - max(g.start, te_lo) >= 300)
         faa_b = read_fasta(td / "bu.faa")

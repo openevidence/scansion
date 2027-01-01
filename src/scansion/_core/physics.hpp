@@ -5,8 +5,17 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace scansion {
+
+inline void release_os_heap() noexcept {
+#ifdef __GLIBC__
+    ::malloc_trim(0);
+#endif
+}
 
 // ============================================================================
 // Universal Turner (2004) Nearest-Neighbor RNA Duplex Stacking Parameters (kcal/mol)
@@ -839,11 +848,6 @@ struct AdaptiveRepeatCounter {
         if (L < size_t(k + 16)) return mask;
         const int shift_rev = 2 * (k - 1);
         const size_t half_k = size_t(k / 2);
-        std::vector<uint32_t> hits;
-        std::vector<uint8_t> hh2, hcf;
-        hits.reserve(L / 16 + 64);
-        hh2.reserve(L / 16 + 64);
-        hcf.reserve(L / 16 + 64);
         auto scan_range = [&](size_t core_lo, size_t core_hi,
                               std::vector<uint32_t>& out_h, std::vector<uint8_t>& out_h2, std::vector<uint8_t>& out_cf) {
             const size_t start_i = (core_lo >= size_t(k - 1)) ? (core_lo - size_t(k - 1)) : 0;
@@ -876,46 +880,64 @@ struct AdaptiveRepeatCounter {
             }
         };
         constexpr size_t RCHUNK = 2097152; // 2 Mb chunks -> 1t==Nt deterministic intra-contig scaling!
-        if (L < 2 * RCHUNK) {
-            scan_range(0, L, hits, hh2, hcf);
-        } else {
-            const size_t nc = (L + RCHUNK - 1) / RCHUNK;
-            std::vector<std::vector<uint32_t>> ch_h(nc);
-            std::vector<std::vector<uint8_t>> ch_h2(nc), ch_cf(nc);
-#ifdef _OPENMP
-            #pragma omp parallel for schedule(dynamic, 1)
-#endif
-            for (size_t ci = 0; ci < nc; ++ci) {
-                const size_t lo = ci * RCHUNK;
-                const size_t hi = std::min(L, lo + RCHUNK);
-                scan_range(lo, hi, ch_h[ci], ch_h2[ci], ch_cf[ci]);
-            }
-            size_t tot = 0;
-            for (size_t ci = 0; ci < nc; ++ci) tot += ch_h[ci].size();
-            hits.reserve(tot); hh2.reserve(tot); hcf.reserve(tot);
-            for (size_t ci = 0; ci < nc; ++ci) {
-                hits.insert(hits.end(), ch_h[ci].begin(), ch_h[ci].end());
-                hh2.insert(hh2.end(), ch_h2[ci].begin(), ch_h2[ci].end());
-                hcf.insert(hcf.end(), ch_cf[ci].begin(), ch_cf[ci].end());
-            }
-        }
         const uint32_t bridge_gap = uint32_t(std::max<size_t>(36, 8 * sample_stride));
-        size_t i = 0;
-        while (i < hits.size()) {
-            size_t j = i + 1;
-            while (j < hits.size() && hits[j] - hits[j - 1] <= bridge_gap) ++j;
-            if (j - i >= 4) {
-                uint64_t hsum = 0, csum = 0;
-                for (size_t t = i; t < j; ++t) { hsum += hh2[t]; csum += hcf[t]; }
-                uint8_t havg = uint8_t(std::clamp<uint64_t>((hsum + uint64_t(j - i) / 2) / uint64_t(j - i), 0, 15));
-                uint8_t cavg = uint8_t(std::clamp<uint64_t>((csum + uint64_t(j - i) / 2) / uint64_t(j - i), 0, 7));
+        // Exact streaming 5-scalar run merger (<24 MB transient RAM on 152-Mb..10-Gb chromosomes, 100% bit-identical to full-vector pass!):
+        size_t run_len = 0;
+        uint32_t run_first = 0, run_last = 0;
+        uint64_t run_hsum = 0, run_csum = 0;
+        auto flush_run = [&]() noexcept {
+            if (run_len >= 4) {
+                uint8_t havg = uint8_t(std::clamp<uint64_t>((run_hsum + uint64_t(run_len) / 2) / uint64_t(run_len), 0, 15));
+                uint8_t cavg = uint8_t(std::clamp<uint64_t>((run_csum + uint64_t(run_len) / 2) / uint64_t(run_len), 0, 7));
                 uint8_t code = uint8_t(1u | (havg << 1) | (cavg << 5));
-                size_t lo = (hits[i] > half_k) ? (hits[i] - half_k) : 0;
-                size_t hi = std::min(L, size_t(hits[j - 1]) + half_k + 1);
+                size_t lo = (run_first > half_k) ? (run_first - half_k) : 0;
+                size_t hi = std::min(L, size_t(run_last) + half_k + 1);
                 for (size_t p = lo; p < hi; ++p) mask[p] = code;
             }
-            i = j;
+            run_len = 0; run_hsum = 0; run_csum = 0;
+        };
+        auto consume_chunk = [&](const std::vector<uint32_t>& vh, const std::vector<uint8_t>& vh2, const std::vector<uint8_t>& vcf) noexcept {
+            for (size_t idx = 0; idx < vh.size(); ++idx) {
+                const uint32_t pos = vh[idx];
+                if (run_len > 0 && pos - run_last <= bridge_gap) {
+                    ++run_len;
+                    run_last = pos;
+                    run_hsum += vh2[idx];
+                    run_csum += vcf[idx];
+                } else {
+                    flush_run();
+                    run_len = 1;
+                    run_first = pos;
+                    run_last = pos;
+                    run_hsum = vh2[idx];
+                    run_csum = vcf[idx];
+                }
+            }
+        };
+
+        const size_t nc = (L + RCHUNK - 1) / RCHUNK;
+        constexpr size_t WBATCH = 4; // 4 x 2 Mb = 8 Mb per OpenMP wave (<24 MB transient vectors!)
+        for (size_t c0 = 0; c0 < nc; c0 += WBATCH) {
+            const size_t nb = std::min(WBATCH, nc - c0);
+            std::vector<std::vector<uint32_t>> ch_h(nb);
+            std::vector<std::vector<uint8_t>> ch_h2(nb), ch_cf(nb);
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic, 1) if(nb > 1)
+#endif
+            for (size_t bi = 0; bi < nb; ++bi) {
+                const size_t ci = c0 + bi;
+                const size_t lo = ci * RCHUNK;
+                const size_t hi = std::min(L, lo + RCHUNK);
+                scan_range(lo, hi, ch_h[bi], ch_h2[bi], ch_cf[bi]);
+            }
+            for (size_t bi = 0; bi < nb; ++bi) {
+                consume_chunk(ch_h[bi], ch_h2[bi], ch_cf[bi]);
+                std::vector<uint32_t>().swap(ch_h[bi]);
+                std::vector<uint8_t>().swap(ch_h2[bi]);
+                std::vector<uint8_t>().swap(ch_cf[bi]);
+            }
         }
+        flush_run();
         return mask;
     }
 };

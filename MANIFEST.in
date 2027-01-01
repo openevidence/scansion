@@ -1,4 +1,6 @@
-include LICENSE CITATION.cff README.md benchmarks/reproduce.py
+include LICENSE README.md CHANGELOG.md CITATION.cff setup.py pyproject.toml
+include benchmarks/reproduce.py benchmarks/reproduce_public.py benchmarks/training_genomes.tsv
 recursive-include src/scansion/_core *.hpp *.cpp
+recursive-include src/scansion/models *.smod *.json
 recursive-include tests *.py *.gz
 prune src/scansion/bin

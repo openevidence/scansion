@@ -45,6 +45,9 @@ struct SOEIntronKernel {
     double lam_e2 = 0.035;
     double e2_d_peak = 0.0;
     double e2_log_peak = NEG_INF;
+    double log_cox_intron_share = 0.0;
+    double lam_emp_tail = 1e-5;
+    double log_surv_z0 = 0.0;
     int n_exp = 0;
     double log_w[1 + K_POLY]{};
     double lam[1 + K_POLY]{};
@@ -111,6 +114,23 @@ struct SOEIntronKernel {
             e2_d_peak = 0.0;
             e2_log_peak = NEG_INF;
         }
+        // Exact Cox (1962) alternating exon-intron renewal process stationary intron time-share & survival normalizer:
+        // Given empirical mean intron length mu_int, mean exon length mu_ex = exp(ex_mu + 0.5*ex_sigma^2), and per-exon
+        // splicing probability p_spl = 1 - exp(-mu_ex * exp(log_intron_open)), a contig break inside a gene lands in an
+        // intron with probability pi_int = (p_spl * mu_int) / (p_spl * mu_int + mu_ex).
+        {
+            const double mu_ex = std::exp(im.ex_mu + 0.5 * im.ex_sigma * im.ex_sigma);
+            const double p_spl = -std::expm1(-mu_ex * std::exp(im.log_intron_open));
+            const double eff_int = std::max(1e-6, p_spl * std::max(20.0, im.emp_mean_len));
+            log_cox_intron_share = std::log(eff_int / (eff_int + mu_ex));
+            lam_emp_tail = 1.0 / std::max(200.0, 4.0 * double(im.p98_len));
+            double s0 = has_e2 ? (log_w_e2 + std::log(0.5 * lam_e2 + 1.0) - 2.0 * std::log(lam_e2)) : NEG_INF;
+            for (int j = 0; j < n_exp; ++j) {
+                const double lj = std::max(lam[j], lam_emp_tail);
+                s0 = fb_logaddexp(s0, log_w[j] - std::log(lj));
+            }
+            log_surv_z0 = (s0 > NEG_INF * 0.5) ? s0 : 0.0;
+        }
         for (int j = 0; j < N_COL; ++j) {
             const double r = col_rate(j);
             for (int i = 0; i < 256; ++i) {
@@ -132,6 +152,21 @@ struct SOEIntronKernel {
     inline double log_prob(int ell) const noexcept {
         if (ell < l_min) return NEG_INF;
         return log_prob_d(double(ell - l_min));
+    }
+
+    inline double log_survival_d(double d) const noexcept {
+        if (d <= 0.0) return log_cox_intron_share;
+        double acc = has_e2 ? (log_w_e2 + std::log((d + 0.5) * lam_e2 + 1.0) - 2.0 * std::log(lam_e2) - lam_e2 * d) : NEG_INF;
+        for (int j = 0; j < n_exp; ++j) {
+            const double lj = std::max(lam[j], lam_emp_tail);
+            acc = fb_logaddexp(acc, log_w[j] - std::log(lj) - lj * d);
+        }
+        return log_cox_intron_share + std::min(0.0, acc - log_surv_z0);
+    }
+
+    inline double log_survival(int ell) const noexcept {
+        if (ell <= l_min) return log_cox_intron_share;
+        return log_survival_d(double(ell - l_min));
     }
 
     // Exact monotonically non-increasing upper envelope: log_prob_upper(ell) >= sup_{ell' >= ell} log_prob(ell').
@@ -307,6 +342,7 @@ struct EvSite {
 struct FwdState {
     double a_ig = 0.0;
     double a_nc_ex = NEG_INF;
+    double a_p3_int_acc = NEG_INF;
     std::vector<FwdEntry> act[3];
     SOEIntronBank bank_u2[6], bank_u12[6];
     PendingTAF pta_f;
@@ -322,6 +358,8 @@ struct FwdState {
 
 struct BwdDonEntry {
     double sc = NEG_INF;
+    double sc_spl = NEG_INF;
+    double sc_p3 = NEG_INF;
     size_t k = 0;        // codon index in CURRENT tile's pref
     uint32_t d_pos = 0;  // GLOBAL strand coordinate
     int di = -1;         // GLOBAL donor id
@@ -329,6 +367,7 @@ struct BwdDonEntry {
     bool is_long = false;
     bool ev = false;     // donor of an RNA/protein-supported intron
     float d_bnd = 0.0f;
+    double d_p3_llr = 0.0;
     double cross_raw = 0.0;  // coding nats accumulated in RIGHT tiles past current tile's seam
     double cross_pure = 0.0; // pure coding nats accumulated in RIGHT tiles past current tile's seam
 };
@@ -343,6 +382,7 @@ struct PendingTAB {
 struct BwdState {
     double b_ig = 0.0;
     double b_nc_ex = NEG_INF;
+    double b_p5_int_acc = NEG_INF;
     std::vector<BwdDonEntry> bdon[3];
     double bterm_sc[3] = {NEG_INF, NEG_INF, NEG_INF};
     size_t bterm_k[3] = {0, 0, 0};
@@ -626,9 +666,16 @@ inline void run_fwd_tile(
                 fs.pta_f.entries.clear();
             }
             const double ip_d_fwd = ip_at_local(lx);
+            const bool can_p3_int = (allow_partial_3p && !is_u12 && full_L > gx && (full_L - size_t(gx)) >= size_t(kn.l_min));
+            const double w_p3_int = can_p3_int
+                ? (im.log_edge_partial + kn.log_survival(int(full_L - size_t(gx))) - (intron_pref ? ip_d_fwd : 0.0))
+                : NEG_INF;
             for (int s = 0; s < 6; ++s) {
                 if (out_ta) out_ta->alpha_don_out[size_t(out_ta->ev_to_don[i]) * 6 + s] = sig_sum[s];
-                if (sig_sum[s] > NEG_INF * 0.5) bank[s].enqueue(gx, sig_sum[s] - ip_d_fwd);
+                if (sig_sum[s] > NEG_INF * 0.5) {
+                    bank[s].enqueue(gx, sig_sum[s] - ip_d_fwd);
+                    if (can_p3_int) fs.a_p3_int_acc = fb_logaddexp(fs.a_p3_int_acc, sig_sum[s] + w_p3_int);
+                }
             }
             const bool need_c = (e.flags & 1) && (ev_by_don.count(gx) > 0);
             if (need_c) {
@@ -655,6 +702,11 @@ inline void run_fwd_tile(
                 const int fn = exon_frame_after_intron(gas, ph);
                 double ain = bank[s].query(gas);
                 if (ain > NEG_INF * 0.5) ain += ip_as_fwd;
+                if (allow_partial_5p && !is_u12 && (s == 0 || s == 2 || s == 5) && int(gas) >= kn.l_min) {
+                    const double w_p5_int = im.log_gene_init + im.log_edge_partial - 1.0986122886681098
+                                          + kn.log_survival(int(gas)) + (intron_pref ? ip_as_fwd : 0.0);
+                    ain = fb_logaddexp(ain, w_p5_int);
+                }
                 if (ev_it != full_ev.evid_introns_by_acc.end()) {
                     for (const auto& [d_pos, req_ph, log_bf] : ev_it->second) {
                         if (req_ph >= 0 && req_ph != ph) continue;
@@ -704,6 +756,7 @@ inline void run_fwd_tile(
                 for (const auto& a : fs.act[f]) sum_f = fb_logaddexp(sum_f, a.sc);
                 fs.a_ig = fb_logaddexp(fs.a_ig, sum_f + im.log_edge_partial);
             }
+            if (fs.a_p3_int_acc > NEG_INF * 0.5) fs.a_ig = fb_logaddexp(fs.a_ig, fs.a_p3_int_acc + (intron_pref ? ip_at_local(full_L - pad_lo) : 0.0));
         }
     }
 
@@ -745,6 +798,7 @@ inline void run_bwd_tile(
     const SOEIntronKernel& kn,
     const double* intron_pref,
     double ip_offset,
+    double total_ip_end,
     double logZ,
     double log_pkeep,
     BwdState& bs,
@@ -799,7 +853,10 @@ inline void run_bwd_tile(
             auto& d = vec[j];
             if (d.k > k0) {
                 if (pref.stops[f][d.k] != pref.stops[f][k0]) continue;
-                d.sc += pref.pref[f][d.k] - pref.pref[f][k0];
+                const double d_add = pref.pref[f][d.k] - pref.pref[f][k0];
+                d.sc += d_add;
+                if (d.sc_spl > NEG_INF * 0.5) d.sc_spl += d_add;
+                if (d.sc_p3  > NEG_INF * 0.5) d.sc_p3  += d_add;
                 d.k = k0;
             }
             if (w != j) vec[w] = d;
@@ -820,10 +877,10 @@ inline void run_bwd_tile(
     // Posterior-supported exons enter the MEA DAG. An exon whose splice sites are all evidence-supported is also kept
     // below the posterior floor, flagged alt_only: a minor isoform is nearly invisible in the single-path posterior.
     auto push_exon = [&](ExonType ty, int f, bool p5, bool p3, uint8_t sig, uint32_t s, uint32_t e, int acc, int don,
-                         double logp, bool ev_bounded, double llr, double pure_c, double raw_c) {
+                         double logp, bool ev_bounded, double llr, double pure_c, double raw_c, uint8_t iph = 0) {
         const bool kept = (logp >= log_pkeep);
         if (!kept && !ev_bounded) return;
-        marg.cand_exons.push_back({uint8_t(ty), uint8_t(f), uint8_t(p5 ? 1 : 0), uint8_t(p3 ? 1 : 0), sig, uint8_t(kept ? 0 : 1), 0,
+        marg.cand_exons.push_back({uint8_t(ty), uint8_t(f), uint8_t(p5 ? 1 : 0), uint8_t(p3 ? 1 : 0), sig, uint8_t(kept ? 0 : 1), iph,
                                    s, e, acc, don, std::min(1.0, std::exp(logp)), llr, pure_c, raw_c});
     };
 
@@ -908,6 +965,19 @@ inline void run_bwd_tile(
                     (is_u12 ? marg.hot_dons_u12[s] : marg.hot_dons_u2[s]).push_back({gx, global_di, uint8_t(s), is_u12, ao, ip_d_bwd});
                 }
             }
+            const bool can_p3_int = (allow_partial_3p && !is_u12 && full_L > gx && (full_L - size_t(gx)) >= size_t(kn.l_min));
+            const double w_p3_int = can_p3_int
+                ? (im.log_edge_partial + kn.log_survival(int(full_L - size_t(gx))) + (intron_pref ? (total_ip_end - ip_d_bwd) : 0.0))
+                : NEG_INF;
+            if (can_p3_int) {
+                for (int s = 0; s < 6; ++s) {
+                    const double ao = ta.alpha_don_out[size_t(local_di) * 6 + s];
+                    if (ao > NEG_INF * 0.5 && (ao + w_p3_int - logZ) >= log_pkeep) {
+                        auto& pd = marg.p_don_tot[global_di];
+                        pd = std::min(1.0, pd + std::min(1.0, std::exp(ao + w_p3_int - logZ)));
+                    }
+                }
+            }
             const double d_base = double(e.bnd_score) + im.log_intron_open;
             const bool is_tagt = (gcode.stop_tag && !is_u12 && lx >= 2 && size_t(lx) + 1 < W &&
                                   seq[lx - 2] == 3 && seq[lx - 1] == 0 && seq[lx] == 2 &&
@@ -916,11 +986,14 @@ inline void run_bwd_tile(
             for (int f = 0; f < 3; ++f) {
                 const int ph = intron_phase_at_donor(gx, f);
                 const int sig = donor_sigma(seq.data(), lx, ph);
-                if (bout[sig] <= NEG_INF * 0.5) continue;
+                const double b_tot = fb_logaddexp(bout[sig], w_p3_int);
+                if (b_tot <= NEG_INF * 0.5) continue;
                 const BwdDonEntry ent{
-                    bout[sig] + d_base,
+                    b_tot + d_base,
+                    (bout[sig] > NEG_INF * 0.5) ? (bout[sig] + d_base) : NEG_INF,
+                    (w_p3_int  > NEG_INF * 0.5) ? (w_p3_int  + d_base) : NEG_INF,
                     end_codon_le_local(f, (is_tagt && f == tagt_f) ? (lx - 2) : lx, pref.pref[f].size()),
-                    gx, global_di, uint8_t(sig), false, ev_it != ev_by_don.end(), e.bnd_score, 0.0, 0.0
+                    gx, global_di, uint8_t(sig), false, ev_it != ev_by_don.end(), e.bnd_score, d_base + w_p3_int, 0.0, 0.0
                 };
                 if (is_tagt && f == tagt_f) bs.pta_b = {true, gx - 2, f, ent};
                 else bs.bdon[f].push_back(ent);
@@ -977,12 +1050,24 @@ inline void run_bwd_tile(
                         const double ep = d.is_long ? IntronModel::EXON_DEF_FLOOR : im.exon_def_log_prior(d.d_pos - gas);
                         const double dv = d.sc + ep;
                         bout_f[f] = fb_logaddexp(bout_f[f], dv);
-                        const double logp = ao_f + dv - logZ;
-                        const bool ev_bounded = ev_acc && d.ev;
-                        if (!d.is_long && ao_f > NEG_INF * 0.5 && (logp >= log_pkeep || ev_bounded)) {
-                            auto [raw_c, pure_c] = query_exon_cod(f, las, d.d_pos, d.cross_raw, d.cross_pure);
-                            push_exon(EX_INTERNAL, f, false, false, d.sig, gas, d.d_pos, global_ai, d.di, logp, ev_bounded,
-                                      a_base + raw_c + ep + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c);
+                        if (!d.is_long && ao_f > NEG_INF * 0.5) {
+                            const bool ev_bounded = ev_acc && d.ev;
+                            if (d.sc_spl > NEG_INF * 0.5) {
+                                const double logp_s = ao_f + d.sc_spl + ep - logZ;
+                                if (logp_s >= log_pkeep || ev_bounded) {
+                                    auto [raw_c, pure_c] = query_exon_cod(f, las, d.d_pos, d.cross_raw, d.cross_pure);
+                                    push_exon(EX_INTERNAL, f, false, false, d.sig, gas, d.d_pos, global_ai, d.di, logp_s, ev_bounded,
+                                              a_base + raw_c + ep + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c);
+                                }
+                            }
+                            if (d.sc_p3 > NEG_INF * 0.5) {
+                                const double logp_p3 = ao_f + d.sc_p3 + ep - logZ;
+                                if (logp_p3 >= log_pkeep) {
+                                    auto [raw_c, pure_c] = query_exon_cod(f, las, d.d_pos, d.cross_raw, d.cross_pure);
+                                    push_exon(EX_TERM, f, false, true, 0, gas, d.d_pos, global_ai, d.di, logp_p3, false,
+                                              a_base + raw_c + ep + d.d_p3_llr, pure_c, raw_c);
+                                }
+                            }
                         }
                     }
                     if (d.is_long || d.d_pos >= gas + long_ex_cut) {
@@ -999,7 +1084,11 @@ inline void run_bwd_tile(
                         if (past && !d.ev && (d.is_long || d.sc < long_keep_cut)) {
                             d.is_long = true;
                             if (first_long < 0) { first_long = int(w); if (w != j) bs.bdon[f][w] = d; ++w; }
-                            else { bs.bdon[f][first_long].sc = fb_logaddexp(bs.bdon[f][first_long].sc, d.sc); }
+                            else {
+                                bs.bdon[f][first_long].sc = fb_logaddexp(bs.bdon[f][first_long].sc, d.sc);
+                                bs.bdon[f][first_long].sc_spl = fb_logaddexp(bs.bdon[f][first_long].sc_spl, d.sc_spl);
+                                bs.bdon[f][first_long].sc_p3 = fb_logaddexp(bs.bdon[f][first_long].sc_p3, d.sc_p3);
+                            }
                         } else {
                             if (w != j) bs.bdon[f][w] = d;
                             ++w;
@@ -1029,6 +1118,44 @@ inline void run_bwd_tile(
                 if (kept || ev_acc) {
                     (is_u12 ? marg.hot_accs_u12[s] : marg.hot_accs_u2[s]).push_back({gx, global_ai, uint8_t(s), uint8_t(fn), is_u12, bin, ip_as_bwd});
                 }
+                if (allow_partial_5p && !is_u12 && (s == 0 || s == 2 || s == 5) && int(gas) >= kn.l_min) {
+                    const double w_p5_int = im.log_gene_init + im.log_edge_partial - 1.0986122886681098
+                                          + kn.log_survival(int(gas)) + (intron_pref ? ip_as_bwd : 0.0);
+                    const double tot_p5 = w_p5_int + bin;
+                    bs.b_p5_int_acc = fb_logaddexp(bs.b_p5_int_acc, tot_p5);
+                    if ((tot_p5 - logZ) >= log_pkeep) {
+                        const uint8_t iph = uint8_t((3 - ph) % 3);
+                        if (bs.bterm_sc[fn] > NEG_INF * 0.5) {
+                            const double lp_t = w_p5_int + a_base + bs.bterm_sc[fn] - logZ;
+                            if (lp_t >= log_pkeep) {
+                                auto [raw_c, pure_c] = query_exon_cod(fn, las, term_cod_end(fn), bs.bterm_cross_raw[fn], bs.bterm_cross_pure[fn]);
+                                push_exon(EX_SINGLE, fn, true, bs.bterm_p3[fn], 0, gas, bs.bterm_end[fn], global_ai, -1, lp_t, false,
+                                          w_p5_int + a_base + raw_c + bs.bterm_bnd[fn], pure_c, raw_c, iph);
+                            }
+                        }
+                        for (const auto& d : bs.bdon[fn]) {
+                            if (!d.is_long && d.d_pos >= gas + 3) {
+                                const double ep = im.exon_def_log_prior(d.d_pos - gas);
+                                if (d.sc_spl > NEG_INF * 0.5) {
+                                    const double lp_s = w_p5_int + a_base + ep + d.sc_spl - logZ;
+                                    if (lp_s >= log_pkeep) {
+                                        auto [raw_c, pure_c] = query_exon_cod(fn, las, d.d_pos, d.cross_raw, d.cross_pure);
+                                        push_exon(EX_INIT, fn, true, false, d.sig, gas, d.d_pos, global_ai, d.di, lp_s, false,
+                                                  w_p5_int + a_base + raw_c + ep + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c, iph);
+                                    }
+                                }
+                                if (d.sc_p3 > NEG_INF * 0.5) {
+                                    const double lp_p3 = w_p5_int + a_base + ep + d.sc_p3 - logZ;
+                                    if (lp_p3 >= log_pkeep) {
+                                        auto [raw_c, pure_c] = query_exon_cod(fn, las, d.d_pos, d.cross_raw, d.cross_pure);
+                                        push_exon(EX_SINGLE, fn, true, true, 0, gas, d.d_pos, global_ai, d.di, lp_p3, false,
+                                                  w_p5_int + a_base + raw_c + ep + d.d_p3_llr, pure_c, raw_c, iph);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (ev_acc) {
                 es.u12 = is_u12;
@@ -1056,11 +1183,23 @@ inline void run_bwd_tile(
             for (const auto& d : bs.bdon[f]) {
                 if (d.d_pos >= gx + 3) {
                     bout = fb_logaddexp(bout, d.sc);
-                    const double logp = so_a + d.sc - logZ;
-                    if (!d.is_long && so_a > NEG_INF * 0.5 && (logp >= log_pkeep || d.ev)) {
-                        auto [raw_c, pure_c] = query_exon_cod(f, lx, d.d_pos, d.cross_raw, d.cross_pure);
-                        push_exon(EX_INIT, f, false, false, d.sig, gx, d.d_pos, -1, d.di, logp, d.ev,
-                                  im.log_gene_init + double(e.bnd_score) + raw_c + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c);
+                    if (!d.is_long && so_a > NEG_INF * 0.5) {
+                        if (d.sc_spl > NEG_INF * 0.5) {
+                            const double lp_s = so_a + d.sc_spl - logZ;
+                            if (lp_s >= log_pkeep || d.ev) {
+                                auto [raw_c, pure_c] = query_exon_cod(f, lx, d.d_pos, d.cross_raw, d.cross_pure);
+                                push_exon(EX_INIT, f, false, false, d.sig, gx, d.d_pos, -1, d.di, lp_s, d.ev,
+                                          im.log_gene_init + double(e.bnd_score) + raw_c + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c);
+                            }
+                        }
+                        if (d.sc_p3 > NEG_INF * 0.5) {
+                            const double lp_p3 = so_a + d.sc_p3 - logZ;
+                            if (lp_p3 >= log_pkeep) {
+                                auto [raw_c, pure_c] = query_exon_cod(f, lx, d.d_pos, d.cross_raw, d.cross_pure);
+                                push_exon(EX_SINGLE, f, false, true, 0, gx, d.d_pos, -1, d.di, lp_p3, false,
+                                          im.log_gene_init + double(e.bnd_score) + raw_c + d.d_p3_llr, pure_c, raw_c);
+                            }
+                        }
                     }
                 }
             }
@@ -1074,6 +1213,7 @@ inline void run_bwd_tile(
             for (int f = 0; f < 3; ++f) {
                 adv_bwd(f, size_t(f));
                 const double so_a = ta.alpha_p5_out[f];
+                const uint8_t iph = uint8_t((3 - f) % 3);
                 double bout = NEG_INF;
                 if (bs.bterm_sc[f] > NEG_INF * 0.5) {
                     bout = fb_logaddexp(bout, bs.bterm_sc[f]);
@@ -1081,22 +1221,35 @@ inline void run_bwd_tile(
                     if (so_a > NEG_INF * 0.5 && logp >= log_pkeep) {
                         auto [raw_c, pure_c] = query_exon_cod(f, uint32_t(f), term_cod_end(f), bs.bterm_cross_raw[f], bs.bterm_cross_pure[f]);
                         push_exon(EX_SINGLE, f, true, bs.bterm_p3[f], 0, uint32_t(f), bs.bterm_end[f], -1, -1, logp, false,
-                                  im.log_gene_init + im.log_edge_partial + raw_c + bs.bterm_bnd[f], pure_c, raw_c);
+                                  im.log_gene_init + im.log_edge_partial + raw_c + bs.bterm_bnd[f], pure_c, raw_c, iph);
                     }
                 }
                 for (const auto& d : bs.bdon[f]) {
                     if (d.d_pos >= uint32_t(f) + 3) {
                         bout = fb_logaddexp(bout, d.sc);
-                        const double logp = so_a + d.sc - logZ;
-                        if (!d.is_long && so_a > NEG_INF * 0.5 && (logp >= log_pkeep || d.ev)) {
-                            auto [raw_c, pure_c] = query_exon_cod(f, uint32_t(f), d.d_pos, d.cross_raw, d.cross_pure);
-                            push_exon(EX_INIT, f, true, false, d.sig, uint32_t(f), d.d_pos, -1, d.di, logp, d.ev,
-                                      im.log_gene_init + im.log_edge_partial + raw_c + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c);
+                        if (!d.is_long && so_a > NEG_INF * 0.5) {
+                            if (d.sc_spl > NEG_INF * 0.5) {
+                                const double lp_s = so_a + d.sc_spl - logZ;
+                                if (lp_s >= log_pkeep || d.ev) {
+                                    auto [raw_c, pure_c] = query_exon_cod(f, uint32_t(f), d.d_pos, d.cross_raw, d.cross_pure);
+                                    push_exon(EX_INIT, f, true, false, d.sig, uint32_t(f), d.d_pos, -1, d.di, lp_s, d.ev,
+                                              im.log_gene_init + im.log_edge_partial + raw_c + double(d.d_bnd) + im.log_intron_open, pure_c, raw_c, iph);
+                                }
+                            }
+                            if (d.sc_p3 > NEG_INF * 0.5) {
+                                const double lp_p3 = so_a + d.sc_p3 - logZ;
+                                if (lp_p3 >= log_pkeep) {
+                                    auto [raw_c, pure_c] = query_exon_cod(f, uint32_t(f), d.d_pos, d.cross_raw, d.cross_pure);
+                                    push_exon(EX_SINGLE, f, true, true, 0, uint32_t(f), d.d_pos, -1, d.di, lp_p3, false,
+                                              im.log_gene_init + im.log_edge_partial + raw_c + d.d_p3_llr, pure_c, raw_c, iph);
+                                }
+                            }
                         }
                     }
                 }
                 if (bout > NEG_INF * 0.5) bs.b_ig = fb_logaddexp(bs.b_ig, im.log_gene_init + im.log_edge_partial + bout);
             }
+            if (bs.b_p5_int_acc > NEG_INF * 0.5) bs.b_ig = fb_logaddexp(bs.b_ig, bs.b_p5_int_acc);
         }
     }
 
@@ -1319,13 +1472,13 @@ inline DecodeResult solve_mea_dag_and_isoforms(
         if ((ex.type == EX_SINGLE || ex.type == EX_INIT) && !ex.is_p5) {
             auto it = marg.p_sta_map.find(ex.s);
             g += ((it != marg.p_sta_map.end()) ? it->second : ex.post) - MEA_THRESH;
-        } else if (ex.type == EX_INTERNAL || ex.type == EX_TERM) {
+        } else if (ex.type == EX_INTERNAL || ex.type == EX_TERM || (ex.is_p5 && ex.acc_id >= 0)) {
             g += get_pacc(ex.acc_id) - MEA_THRESH;
         }
         if ((ex.type == EX_SINGLE || ex.type == EX_TERM) && !ex.is_p3) {
             auto it = marg.p_stop_map.find(ex.e);
             g += ((it != marg.p_stop_map.end()) ? it->second : ex.post) - MEA_THRESH;
-        } else if (ex.type == EX_INIT || ex.type == EX_INTERNAL) {
+        } else if (ex.type == EX_INIT || ex.type == EX_INTERNAL || (ex.is_p3 && ex.don_id >= 0)) {
             g += get_pdon(ex.don_id) - MEA_THRESH;
         }
         return g;
@@ -1429,6 +1582,7 @@ inline DecodeResult solve_mea_dag_and_isoforms(
                 cur_g.chrom = chrom_name;
                 cur_g.strand = strand_char;
                 cur_g.partial_5p = (ex.is_p5 != 0);
+                cur_g.init_phase = ex.is_p5 ? ex.pad : 0;
             }
             if (in_g) {
                 cur_g.exons.push_back({ex.s, ex.e});
@@ -1579,6 +1733,7 @@ inline DecodeResult solve_mea_dag_and_isoforms(
 
             PredictedIsoform iso;
             iso.partial_5p = (marg.cand_exons[iso_ex.front()].is_p5 != 0);
+            iso.init_phase = iso.partial_5p ? marg.cand_exons[iso_ex.front()].pad : 0;
             iso.partial_3p = (marg.cand_exons[iso_ex.back()].is_p3 != 0);
             std::vector<std::pair<uint32_t, uint32_t>> sex;
             size_t tot = 0;
@@ -1679,7 +1834,7 @@ inline DecodeResult decode_strand_fb_mea(
         seq, pref, im, ev, ev_by_don, events, ta,
         0, 0, L, L, allow_partial_5p, allow_partial_3p,
         gcode, gc_bin, neg_log_p0_ag, kn,
-        intron_pref, 0.0, logZ, log_pkeep, bs, marg
+        intron_pref, 0.0, (intron_pref ? intron_pref[L] : 0.0), logZ, log_pkeep, bs, marg
     );
     if (out_logz_bwd) *out_logz_bwd = bs.b_ig;
     for (int s = 0; s < 6; ++s) { bs.bank_u2[s].release(); bs.bank_u12[s].release(); }
@@ -1704,6 +1859,7 @@ inline DecodeResult decode_strand_fb_mea(
 struct StreamTileBundle {
     size_t pad_lo = 0;
     size_t pad_hi = 0;
+    bool has_cached_events = false;
     std::vector<uint8_t> seq;
     std::vector<uint8_t> gc_bin;
     CodingModel::FramePrefixSums pref;
@@ -1769,6 +1925,7 @@ inline DecodeResult decode_strand_fb_mea_streamed(
     const size_t n_ckpt = n_tiles - n_res; // tiles [0, n_ckpt) are released after the forward pass and rebuilt
     std::vector<std::unique_ptr<TileSlot>> slots(n_tiles);
     std::vector<fb_detail::FwdState> ckpts(n_ckpt);
+    std::vector<std::vector<SparseEvent>> ev_cache(n_ckpt);
     std::vector<double> ip_offsets(n_tiles, 0.0);
     std::vector<int> don_bases(n_tiles, 0), acc_bases(n_tiles, 0);
 
@@ -1780,6 +1937,10 @@ inline DecodeResult decode_strand_fb_mea_streamed(
     auto build_slot = [&](size_t t) {
         auto sl = std::make_unique<TileSlot>();
         const auto [plo, phi] = tile_pad(t);
+        if (t < n_ckpt && !ev_cache[t].empty()) {
+            sl->tb.events = std::move(ev_cache[t]);
+            sl->tb.has_cached_events = true;
+        }
         build_tile(plo, phi, sl->tb);
         slots[t] = std::move(sl);
     };
@@ -1811,7 +1972,14 @@ inline DecodeResult decode_strand_fb_mea_streamed(
             ckpts[t] = fs;
         }
         run_forward(t, fs, t >= n_ckpt);
-        if (t < n_ckpt) slots[t].reset();
+        if (t < n_ckpt) {
+            const auto [plo_c, phi_c] = tile_pad(t);
+            if (!slots[t]->tb.events.empty() && slots[t]->tb.events.size() <= (phi_c - plo_c) / 10) {
+                ev_cache[t] = std::move(slots[t]->tb.events);
+                ev_cache[t].shrink_to_fit();
+            }
+            slots[t].reset();
+        }
     };
 
     double logZ = 0.0;
@@ -1828,7 +1996,7 @@ inline DecodeResult decode_strand_fb_mea_streamed(
             sl.tb.seq, sl.tb.pref, im, full_ev, ev_by_don, sl.tb.events, sl.ta,
             tile_pad(t).first, seams[t], seams[t + 1], full_L, allow_partial_5p, allow_partial_3p,
             gcode, sl.tb.gc_bin.empty() ? nullptr : sl.tb.gc_bin.data(), neg_log_p0_ag, kn,
-            sl.tb.intron_pref.empty() ? nullptr : sl.tb.intron_pref.data(), ip_offsets[t], logZ, log_pkeep, bs, marg
+            sl.tb.intron_pref.empty() ? nullptr : sl.tb.intron_pref.data(), ip_offsets[t], running_ip, logZ, log_pkeep, bs, marg
         );
         slots[t].reset();
     };

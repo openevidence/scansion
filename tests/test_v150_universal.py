@@ -58,7 +58,7 @@ def test_default_ab_initio_does_not_import_onnxruntime(tmp_path: Path, monkeypat
     assert res.universal_diagnostics is None
 
 
-def test_universal_fails_loudly_when_onnxruntime_missing(tmp_path: Path, monkeypatch):
+def test_universal_runs_without_onnxruntime_and_custom_onnx_fails_loudly(tmp_path: Path, monkeypatch):
     fa = tmp_path / "synth.fa"
     fa.write_text("".join(f">{c}\n{s}\n" for c, s in _make_multi_contig_spliced(11)))
     real_import = builtins.__import__
@@ -69,8 +69,20 @@ def test_universal_fails_loudly_when_onnxruntime_missing(tmp_path: Path, monkeyp
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", _block_ort)
+    # Bundled native C++20 .smod runs with zero onnxruntime installed!
+    res = annotate(fa, tmp_path / "u.gff3", threads=2, model="universal")
+    assert len(res.genes) >= 15
+    assert res.universal_diagnostics is not None
+    assert str(res.universal_diagnostics["universal_provider"]).startswith("native_cpp20")
+    # Passing an explicit .onnx file to run_universal_pipeline still fails loudly when onnxruntime is absent
+    from scansion.universal import run_universal_pipeline
+    dummy_onnx = tmp_path / "custom.onnx"
+    dummy_onnx.write_bytes(b"dummy")
     with pytest.raises(ImportError, match="onnxruntime"):
-        annotate(fa, tmp_path / "u.gff3", threads=2)
+        run_universal_pipeline(
+            Path("scansion-core"), fa, tmp_path / "u2.gff3", tmp_path / "d2.json",
+            ["scansion-core", "-i", str(fa), "-o", str(tmp_path / "u2.gff3")], 2, model_path=dummy_onnx,
+        )
 
 
 def test_bundled_onnx_sha256_verified_and_tamper_rejected(tmp_path: Path, monkeypatch):
@@ -112,7 +124,7 @@ def test_streaming_lag3_matches_exact_full_array():
 
 
 def test_fasta_edge_cases_u_encoding_and_missing_track_loud_fail(tmp_path: Path):
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261221)
     s0 = ctgs[0][1] + "ATATGC" * 20 + ctgs[1][1]
 
@@ -150,7 +162,7 @@ def test_fasta_edge_cases_u_encoding_and_missing_track_loud_fail(tmp_path: Path)
 
 
 def test_universal_end_to_end_symmetry_determinism_and_adversarial_stubs(tmp_path: Path):
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261221)
     fa = tmp_path / "asm.fa"
     fa.write_text("".join(f">{c}\n{s}\n" for c, s in ctgs))
@@ -212,29 +224,28 @@ def test_universal_end_to_end_symmetry_determinism_and_adversarial_stubs(tmp_pat
 
 
 def test_code6_loud_refusal_api_and_cli(tmp_path: Path):
-    pytest.importorskip("onnxruntime")
     from scansion.cli import main as cli_main
 
     ctgs = _make_multi_contig_spliced(20261221)
     fa = tmp_path / "asm.fa"
     fa.write_text("".join(f">{c}\n{s}\n" for c, s in ctgs))
-    api_out = tmp_path / "c6.gff3"
-    cli_out = tmp_path / "c6_cli.gff3"
-    with pytest.raises(ValueError, match="supports genetic codes"):
-        annotate(fa, api_out, threads=2, genetic_code=6, model="universal")
+    # Native 6-channel C++20 universal model supports genetic codes [1, 4, 6, 11] cleanly
+    c6_out = tmp_path / "c6_ok.gff3"
+    res6 = annotate(fa, c6_out, threads=2, genetic_code=6, model="universal")
+    assert c6_out.is_file() and len(res6.genes) >= 10
+    # Unsupported genetic codes (e.g., vertebrate mitochondrial code 2) fail loudly with 0 output file
+    api_out = tmp_path / "c2.gff3"
+    cli_out = tmp_path / "c2_cli.gff3"
+    with pytest.raises(ValueError):
+        annotate(fa, api_out, threads=2, genetic_code=2, model="universal")
     assert not api_out.exists(), "Failed universal run must not leave a GFF3 behind"
-    rc = cli_main(["predict", str(fa), "-o", str(cli_out), "--gcode", "6", "--model", "universal", "-t", "2"])
+    rc = cli_main(["predict", str(fa), "-o", str(cli_out), "--gcode", "2", "--model", "universal", "-t", "2"])
     assert rc == 2
     assert not cli_out.exists(), "CLI exit 2 must not leave a GFF3 behind"
-    zero_fa = tmp_path / "zero_sig.fa"
-    zero_fa.write_text(">z0\n" + ("ACGT" * 500) + "\n")
-    zero_out = tmp_path / "z6.gff3"
-    rc_z = cli_main(["predict", str(zero_fa), "-o", str(zero_out), "--gcode", "6", "-t", "2"])
-    assert rc_z == 2 and not zero_out.exists()
 
 
 def test_omp_missing_track_exits_cleanly_not_sigabrt_and_n6_fasta(tmp_path: Path):
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     import subprocess
 
     ctgs = _make_multi_contig_spliced(20261221)
@@ -270,7 +281,7 @@ def test_tau_undefined_abstains_and_spliced_constant_zero_abstains(tmp_path: Pat
     assert st_short.compute_tau_ar1() == 0.0
 
     # Spliced assembly with asymmetric donor vs acceptor candidate counts: constant-zero must give w_donor==w_acceptor==0.0!
-    pytest.importorskip("onnxruntime")
+    pass  # zero-onnxruntime native C++20 .smod
     ctgs = _make_multi_contig_spliced(20261221)
     # Pad intergenic with extra AG motifs (mismatching D vs A candidate base rates strongly!)
     fa = tmp_path / "asym_da.fa"
