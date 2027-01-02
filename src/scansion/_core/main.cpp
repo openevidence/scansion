@@ -599,7 +599,7 @@ int main(int argc, char** argv) {
 #else
                 const int omp_on = 0, max_t = 1;
 #endif
-                std::cout << "scansion-core 2.1.0 omp=" << omp_on << " max_threads=" << max_t << "\n";
+                std::cout << "scansion-core 2.1.1 omp=" << omp_on << " max_threads=" << max_t << "\n";
                 return 0;
             }
             if (a == "-i" && i + 1 < argc) fa_path = argv[++i];
@@ -645,6 +645,9 @@ int main(int argc, char** argv) {
             return 2;
         }
 
+#ifdef _OPENMP
+        bound_freed_memory((cfg.threads > 0) ? cfg.threads : omp_get_max_threads());
+#endif
         auto contigs = read_fasta(fa_path);
         if (!rna_path.empty()) load_rna_evidence(rna_path, contigs);
         if (!prot_path.empty()) load_protein_evidence(prot_path, contigs);

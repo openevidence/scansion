@@ -135,7 +135,7 @@ def _download_file(url: str, dest: Path) -> None:
     if dest.is_file() and dest.stat().st_size > 0:
         return
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "scansion-reproduce/2.1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "scansion-reproduce/2.1.1"})
     with urllib.request.urlopen(req, timeout=180) as resp, open(tmp, "wb") as out:
         shutil.copyfileobj(resp, out)
     tmp.replace(dest)

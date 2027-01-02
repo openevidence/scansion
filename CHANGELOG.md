@@ -2,6 +2,30 @@
 
 All notable changes and historical benchmark tables for SCANSION are documented in this file.
 
+## 2.1.1 (2027-01-01)
+
+Gene calls are identical to 2.1.0. This release changes only how work is spread over threads.
+
+### Changed
+- **Faster on many cores (`_core/engine.hpp`):** Chromosome strands of 24 Mb or more used to be decoded one at a time, and the base-resolution network never used more than 8 threads. Strands now run side by side, and the network uses up to 22 workers, as far as the thread count and the memory available allow. Output is the same at every setting. Mean of two runs per version on one machine:
+
+| Genome, threads | Time, 2.1.0 | Time, 2.1.1 | Speed-up | Memory, 2.1.0 | Memory, 2.1.1 |
+|---|---|---|---|---|---|
+| Maize chr10, 60 | 1,268 s | 697 s | 1.82x | 5.89 GiB | 4.59 GiB |
+| Human chr19, 60 | 490 s | 265 s | 1.85x | 4.27 GiB | 3.03 GiB |
+| Fruit fly, 32 | 1,016 s | 484 s | 2.10x | 2.98 GiB | 3.01 GiB |
+| Human chr19, 16 | 503 s | 431 s | 1.17x | 2.31 GiB | 2.49 GiB |
+| *Xenopus* chr10, 16 | 474 s | 402 s | 1.18x | 2.16 GiB | 2.35 GiB |
+| *F. graminearum*, 16 | 305 s | 298 s | 1.02x | 1.68 GiB | 1.89 GiB |
+
+- **Less memory on large machines (`_core/physics.hpp`):** The C library kept up to 64 MB of freed memory for every thread. Above 8 threads, all threads now share 512 MB of it. This applies to Linux builds with glibc.
+- **Default thread count:** Without `-t`, the network now follows OpenMP's default thread count. It used to start 8 threads on any machine.
+
+### Known costs
+- **Memory on 16 threads:** The wider network needs more workspaces, so peak memory rises by about 8% to 12%, as in the last three rows.
+- **Little change on 8 threads:** Over the 27-genome benchmark, mean time goes from 305 to 297 s and median memory from 1.18 to 1.19 GiB. Long chromosomes run about 4% to 7% faster; most shorter genomes are within run-to-run noise.
+- **Maize on 60 threads is still slower than in 1.7.5** (697 s against 367 s), whose decoder used more memory.
+
 ## 2.1.0 (2026-12-31)
 
 ### Added & Improved

@@ -35,7 +35,7 @@ def test_core_version_reports_openmp_enabled():
     cb = _locate_core_binary()
     env = {**os.environ, "OMP_NUM_THREADS": "4"}
     p = subprocess.run([str(cb), "--version"], env=env, capture_output=True, text=True, check=True)
-    assert "scansion-core 2.1.0" in p.stdout
+    assert "scansion-core 2.1.1" in p.stdout
     assert "omp=1" in p.stdout
     assert "max_threads=4" in p.stdout
 
