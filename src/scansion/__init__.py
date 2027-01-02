@@ -10,7 +10,7 @@ from .api import (
 from .pbx import PbxError, PbxExpressionSummary, PbxValidationResult, annotate_with_pbx, load_pbx_expression
 from .provenance import ProvenanceCheckResult, verify_provenance
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 
 __all__ = [
     "AnnotationDiagnostics",

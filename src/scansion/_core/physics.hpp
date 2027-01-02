@@ -11,6 +11,16 @@
 
 namespace scansion {
 
+// Each thread has a heap of its own, and glibc lets every one of them keep up to 64 MB of freed memory. With 8 threads that
+// is 512 MB; more threads share the same 512 MB, instead of holding about 2.8 GB unused at 60.
+inline void bound_freed_memory([[maybe_unused]] int threads) noexcept {
+#ifdef __GLIBC__
+    if (threads <= 8) return; // glibc's own setting
+    ::mallopt(M_MMAP_THRESHOLD, 32 << 20); // where glibc's own adjustment ends; setting one value turns the adjustment off
+    ::mallopt(M_TRIM_THRESHOLD, (512 << 20) / threads);
+#endif
+}
+
 inline void release_os_heap() noexcept {
 #ifdef __GLIBC__
     ::malloc_trim(0);

@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tmp-dir", type=Path, default=None, help="Directory for temporary working files (defaults to $TMPDIR; avoids /tmp blowout on large genomes).")
     p.add_argument("--quiet", action="store_true", help="Suppress live progress lines on stderr.")
     p.add_argument("--fdr", type=float, default=0.05, help="Target-decoy spatial FDR cutoff in (0, 1) (default: 0.05; universal calibration uses fixed reference 0.05 so G(q1) <= G(q2) nests cleanly).")
-    p.add_argument("-t", "--threads", type=int, default=None, help="CPU threads >= 1 (default: all available cores; scales smoothly to 64-128 cores).")
+    p.add_argument("-t", "--threads", type=int, default=None, help="CPU threads >= 1 (default: all available cores).")
     p.add_argument("--gcode", default="auto", help="Genetic code table: auto (default), 1, 4, 6, or 11.")
     p.add_argument("--no-partial", action="store_true", help="Disable open partial-ORF calls at contig boundaries.")
     p.add_argument(

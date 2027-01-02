@@ -12,15 +12,21 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       OMP_NUM_THREADS: '2'
+      OMP_WAIT_POLICY: PASSIVE
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Build distribution and check metadata
+        if: matrix.shard == 0
         run: |
           python -m pip install --upgrade pip build twine
           python -W error -m build --sdist
@@ -28,6 +34,15 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install ".[dev]" pytest-xdist
-      - name: Run pytest
+      - name: Run pytest shard ${{ matrix.shard }}/4
         run: |
-          OMP_NUM_THREADS=1 pytest -v -n auto
+          SHARD=${{ matrix.shard }} python - <<'PY'
+          import os, subprocess, sys
+          from pathlib import Path
+          shard = int(os.environ["SHARD"])
+          files = sorted(str(p) for p in Path("tests").glob("test_*.py"))
+          mine = [f for i, f in enumerate(files) if i % 4 == shard]
+          print(f"Shard {shard}/4 ({len(mine)}/{len(files)} files): {mine}", flush=True)
+          env = {**os.environ, "OMP_NUM_THREADS": "1", "OMP_WAIT_POLICY": "PASSIVE"}
+          sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-v", "-n", "auto", *mine], env=env))
+          PY

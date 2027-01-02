@@ -10,6 +10,9 @@
 #include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 static_assert(sizeof(off_t) >= 8, "SCANSION requires 64-bit off_t for streaming universal bundles");
 #endif
 #include "dna.hpp"
@@ -29,7 +32,9 @@ static_assert(sizeof(off_t) >= 8, "SCANSION requires 64-bit off_t for streaming 
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <set>
 #include <string>
@@ -38,6 +43,65 @@ static_assert(sizeof(off_t) >= 8, "SCANSION requires 64-bit off_t for streaming 
 
 namespace scansion {
 
+// Memory this process can still take without swapping or being killed: the system's available memory, lowered to the
+// room left in every cgroup (v2 or v1) that holds the process. File cache the kernel can drop counts as room.
+// 2 GiB where nothing can be read. It only sets how much work runs at once; results never depend on it.
+inline size_t avail_ram_bytes([[maybe_unused]] const std::string& root_dir = "") { // root_dir: where /proc and /sys are, for tests
+    constexpr size_t UNREADABLE = size_t(2) << 30;
+#if defined(__linux__)
+    size_t avail = std::numeric_limits<size_t>::max();
+    auto read_key = [](const std::string& path, const std::string& key, size_t& out) -> bool {
+        std::ifstream f(path);
+        std::string k;
+        while (f >> k) {
+            if (key.empty()) { // the file is one number, or "max"
+                if (k.empty() || k.find_first_not_of("0123456789") != std::string::npos) return false;
+                out = size_t(std::strtoull(k.c_str(), nullptr, 10));
+                return true;
+            }
+            if (k == key) return bool(f >> out);
+        }
+        return false;
+    };
+    size_t kb = 0;
+    if (read_key(root_dir + "/proc/meminfo", "MemAvailable:", kb)) avail = kb * 1024;
+    auto limit_by = [&](const std::string& root, std::string dir, const char* f_max, const char* f_cur, const char* k_file) {
+        for (;;) { // the process's own group, then each of its parents
+            const std::string d = root + dir + "/";
+            size_t lim = 0, cur = 0, file = 0;
+            if (read_key(d + f_max, "", lim) && read_key(d + f_cur, "", cur)) {
+                read_key(d + "memory.stat", k_file, file);
+                const size_t used = cur - std::min(cur, file);
+                avail = std::min(avail, lim - std::min(lim, used));
+            }
+            if (dir.empty()) break;
+            dir.resize(dir.find_last_of('/'));
+        }
+    };
+    std::ifstream cg(root_dir + "/proc/self/cgroup");
+    for (std::string ln; std::getline(cg, ln); ) { // "0::/path" (v2) or "N:memory:/path" (v1)
+        const size_t c1 = ln.find(':'), c2 = (c1 == std::string::npos) ? c1 : ln.find(':', c1 + 1);
+        if (c2 == std::string::npos) continue;
+        const std::string ctl = ln.substr(c1 + 1, c2 - c1 - 1);
+        std::string dir = ln.substr(c2 + 1);
+        if (dir.empty() || dir[0] != '/' || dir == "/") dir.clear();
+        if (ctl.empty()) limit_by(root_dir + "/sys/fs/cgroup", dir, "memory.max", "memory.current", "inactive_file");
+        else if (ctl == "memory") limit_by(root_dir + "/sys/fs/cgroup/memory", dir, "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file");
+    }
+    return (avail == std::numeric_limits<size_t>::max()) ? UNREADABLE : avail;
+#elif defined(__APPLE__)
+    vm_statistics64_data_t vs;
+    mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+    vm_size_t page = 0;
+    const mach_port_t host = mach_host_self();
+    if (host_page_size(host, &page) != KERN_SUCCESS ||
+        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vs), &n) != KERN_SUCCESS) return UNREADABLE;
+    return (size_t(vs.free_count) + size_t(vs.inactive_count)) * size_t(page);
+#else
+    return UNREADABLE;
+#endif
+}
+
 struct ContigInput {
     std::string name;
     std::vector<uint8_t> seq;
@@ -45,6 +109,25 @@ struct ContigInput {
     StrandEvidence ev_minus; // coordinates in reverse-complement strand space
     std::vector<uint8_t> softmask_bits = {}; // 1 bit/bp RepeatMasker/EDTA soft-mask (empty if all uppercase)
 };
+
+// How many streamed strands of >= 24 Mb decode side by side, and how many tiles each keeps resident. Resident tiles over
+// all of them come to half the threads, as for the two strands of one chromosome, or to what fits in a quarter of the
+// memory available, at about 48 MB a tile (524 kb plus flanks: prefix sums, events, posteriors).
+struct StreamSlots { size_t strands; size_t resident; };
+inline StreamSlots plan_stream_slots(size_t n_giant, size_t threads, size_t avail_bytes) {
+    constexpr size_t TILE_BYTES = 48000000ULL;
+    const size_t tiles = std::max<size_t>(2, std::min(threads / 2, avail_bytes / 4 / TILE_BYTES));
+    const size_t strands = std::clamp<size_t>(tiles / 2, 1, std::max<size_t>(1, n_giant));
+    return {strands, std::clamp<size_t>(tiles / strands, 2, 8)};
+}
+
+// Network workers: one per thread and per job, as long as their workspaces fit in a quarter of the memory available and in
+// 2.2 GiB (22 workers), which cover a batch of 64 tiles in three rounds. On 60 threads, 24 to 60 workers were no faster than
+// each other.
+inline int plan_network_workers(size_t threads, size_t jobs, size_t avail_bytes, size_t workspace_bytes) {
+    constexpr size_t MAX_BYTES = size_t(2.2 * double(1ULL << 30));
+    return int(std::max<size_t>(1, std::min({threads, jobs, std::min(avail_bytes / 4, MAX_BYTES) / workspace_bytes})));
+}
 
 struct EngineConfig {
     double fdr_q = 0.05;         // Shuffled-decoy target-decoy score cutoff level
@@ -2693,6 +2776,16 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         stream_opt.resident = std::clamp<size_t>((size_t(omp_get_max_threads()) + n_multi - 1) / n_multi, 2, 4);
 #endif
 
+        constexpr size_t GIANT_BP = 24000000ULL;
+        auto is_giant = [&](const DecodeTask& tk) { return tk.streamed && tk.win_hi - tk.win_lo >= GIANT_BP; };
+        const size_t n_giant = size_t(std::count_if(run_tasks.begin(), run_tasks.end(), is_giant));
+#ifdef _OPENMP
+        const int req_thr = std::max(1, (cfg.threads > 0) ? cfg.threads : omp_get_max_threads());
+#else
+        const int req_thr = 1;
+#endif
+        const StreamSlots giant_slots = plan_stream_slots(n_giant, size_t(req_thr), (n_giant > 0) ? avail_ram_bytes() : 0);
+
         std::string task_err;
         auto run_task = [&](size_t ti) {
             try {
@@ -2774,6 +2867,7 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             DecodeResult dres;
             if (tk.streamed) {
                 StreamOptions opt = stream_opt;
+                if (is_giant(tk)) opt.resident = giant_slots.resident;
                 opt.range_lo = tk.win_lo;
                 opt.range_hi = tk.win_hi;
                 dres = decode_strand_fb_mea_streamed(
@@ -2945,28 +3039,24 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
             }
         };
         size_t max_nonstream_w = 0;
-        bool has_giant_stream = false;
-        for (const auto& tk : run_tasks) {
-            if (tk.streamed) {
-                if (tk.win_hi - tk.win_lo >= 24000000ULL) has_giant_stream = true;
-            } else {
-                max_nonstream_w = std::max(max_nonstream_w, tk.win_hi - tk.win_lo);
-            }
-        }
+        for (const auto& tk : run_tasks) if (!tk.streamed) max_nonstream_w = std::max(max_nonstream_w, tk.win_hi - tk.win_lo);
 #ifdef _OPENMP
-        const int req_thr = std::max(1, (cfg.threads > 0) ? cfg.threads : omp_get_max_threads());
         #pragma omp parallel num_threads(req_thr)
         #pragma omp single
 #endif
         {
             char big_slots[3] = {};
-            char giant_slot = 0;
-            (void)big_slots; (void)giant_slot;
+            std::vector<char> giant_slot(giant_slots.strands, 0);
+            std::vector<size_t> giant_bp(giant_slots.strands, 0); // each giant strand joins the slot with the fewest bases so far
+            (void)big_slots;
             for (size_t ti = 0; ti < run_tasks.size(); ++ti) {
                 const auto& tk_i = run_tasks[ti];
-                if (has_giant_stream && tk_i.streamed && (tk_i.win_hi - tk_i.win_lo >= 24000000ULL)) {
+                if (is_giant(tk_i)) {
+                    const size_t gs = size_t(std::min_element(giant_bp.begin(), giant_bp.end()) - giant_bp.begin());
+                    giant_bp[gs] += tk_i.win_hi - tk_i.win_lo;
+                    [[maybe_unused]] char* sl_g = &giant_slot[gs];
 #ifdef _OPENMP
-                    #pragma omp task default(shared) firstprivate(ti) depend(inout: giant_slot)
+                    #pragma omp task default(shared) firstprivate(ti) depend(inout: *sl_g)
 #endif
                     run_task(ti);
                 } else if (!tk_i.streamed && max_nonstream_w >= 1200000ULL) {
@@ -4753,7 +4843,11 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
         seeds.clear(); seeds.shrink_to_fit();
         std::vector<PredictedGene>().swap(plan_genes);
         release_os_heap();
-        const int n_omp_h = std::max(1, (cfg.threads > 0) ? cfg.threads : 8);
+#ifdef _OPENMP
+        const int n_omp_h = std::max(1, (cfg.threads > 0) ? cfg.threads : omp_get_max_threads());
+#else
+        const int n_omp_h = 1;
+#endif
         std::fprintf(stdout, "UNIVERSAL_PLAN_READY\n");
         std::fflush(stdout);
         std::unordered_map<std::string, size_t> name_to_idx;
@@ -4927,7 +5021,8 @@ inline AnnotateOutput run_scansion(std::vector<ContigInput>& contigs, const Engi
                 }
 
                 if (!fjobs.empty()) {
-                    const int n_fn_nt = std::min(n_omp_h, 8);
+                    constexpr size_t WS_BYTES = size_t(FINE_CORE + 2 * FINE_HALO) * (2 * 112 + 8) * sizeof(float);
+                    const int n_fn_nt = plan_network_workers(size_t(n_omp_h), fjobs.size(), avail_ram_bytes(), WS_BYTES);
                     std::vector<Fine1bpWorkspace> fn_ws(static_cast<size_t>(n_fn_nt));
 #ifdef _OPENMP
                     #pragma omp parallel num_threads(n_fn_nt)
